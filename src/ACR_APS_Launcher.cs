@@ -39,7 +39,9 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("AC: Advanced Puppeteering System Launcher")]
 [assembly: AssemblyDescription("1-Click Installer, Hotfix Manager & Settings for AC: Advanced Puppeteering System (ACR_APS)")]
+[assembly: AssemblyCompany("skrapp39")]
 [assembly: AssemblyProduct("AC: Advanced Puppeteering System")]
+[assembly: AssemblyCopyright("Copyright (C) 2026 skrapp39 (GNU GPLv3)")]
 [assembly: AssemblyVersion("6.16.0.0")]
 [assembly: AssemblyFileVersion("6.16.0.0")]
 
@@ -279,10 +281,22 @@ namespace AcrApsLauncher
         public static PayloadBundle LoadFromEmbeddedResource()
         {
             Assembly asm = Assembly.GetExecutingAssembly();
-            Stream resStream = asm.GetManifestResourceStream("ACR_PAYLOAD.zip");
+            Stream resStream = null;
+            string exeDir = Path.GetDirectoryName(asm.Location) ?? AppDomain.CurrentDomain.BaseDirectory;
+            string sidecarPath = Path.Combine(exeDir, "ACR_APS_Data.zip");
+            if (File.Exists(sidecarPath))
+            {
+                resStream = new FileStream(sidecarPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+            else
+            {
+                resStream = asm.GetManifestResourceStream("ACR_PAYLOAD.zip");
+            }
             if (resStream == null)
             {
-                throw new InvalidOperationException("Embedded mod payload (ACR_PAYLOAD.zip) is missing from launcher executable.");
+                throw new InvalidOperationException(
+                    "Mod data package (ACR_APS_Data.zip) was not found next to ACR_APS_Launcher.exe.\n\n" +
+                    "Please extract ALL files from AC_Advanced_Puppeteering_System.zip into a folder first, then run ACR_APS_Launcher.exe.");
             }
 
             using (resStream)
@@ -3056,8 +3070,8 @@ namespace AcrApsLauncher
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    "Failed to verify embedded mod payload:\n\n" + ex.Message,
-                    "AC: Advanced Puppeteering System -- Integrity Error",
+                    "Failed to load mod data package:\n\n" + ex.Message,
+                    "AC: Advanced Puppeteering System -- Setup Error",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 throw;
             }
