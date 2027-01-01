@@ -111,6 +111,11 @@ python tools/build_release_asi.py --out dist --acrsp-exe "C:\Path\To\ACRSP.exe"
 ## Credits, Attribution & License
 - **Author & System Design:** `skrapp39` — Copyright (C) 2026 `skrapp39`.
 - **License (GNU GPLv3):** All original source code in this repository (`src/`, `tools/`) is licensed under the **[GNU General Public License v3.0](LICENSE)**. You are free to use, study, share, and build upon it — **provided you preserve credit/copyright notices and release any modified or derivative works open-source under GPLv3 as well** (no closed-source forks or paywalled lock-ins).
-- **Ultimate ASI Loader (`dinput8.dll`)** by ThirteenAG (bundled in the release installer, installed only if absent).
-- **AnvilToolkit** community research on Scimitar v25 archive formats.
-- **Assassin's Creed Revelations** and the Anvil engine are trademarks of Ubisoft Entertainment. This is an unofficial, non-commercial community modification containing zero original Ubisoft game archives.
+- **Kamzik123 — [AnvilToolkit](https://github.com/Kamzik123/AnvilToolkit-Resources):** Scimitar v25 `.forge`, `.Animation`, `.ActionBlock`, and Camera tooling/research that made Phase-2 asset work and direct patching possible.
+- **ThirteenAG — Ultimate ASI Loader (`dinput8.dll`):** Bundled in the standalone launcher (installed only if absent) to load `ACR_APS.asi`.
+- **HenryPDT** *(with contributors **RandomCOG**, **michaelm1221**, and **animusdrifter**)* — **Definitive Parkour Mod (`Definitive_ACR`):** Pioneering early `ACRSP.exe` parkour reverse-engineering and foundational hook research that helped spark this project before the clean-sheet 172-hook C++ rewrite.
+- **venvyl:** Animation reference, porting groundwork, and inspiration for bringing AC Unity traversal motion into classic AC.
+- **WaryBubbles:** Live battle-testing, feedback, and stress-testing of the 5-layer Puppeteering controls.
+- **nietzchivelli — Modern Fixes (`ModernFixes.asi`):** Recommended 60 FPS / modern compatibility companion mod for Assassin's Creed Revelations (not bundled).
+- **AnvilToolkit & AC Modding Community:** Ongoing reverse-engineering and animation-porting breakthroughs across classic Assassin's Creed titles.
+- **Ubisoft Montreal:** Original AC1–Revelations Puppeteering design philosophy, Anvil engine, and Assassin's Creed Revelations & Unity animations. This is an unofficial, non-commercial community modification containing zero original Ubisoft `.forge` archives.
