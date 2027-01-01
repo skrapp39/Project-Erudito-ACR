@@ -1,0 +1,27 @@
+# Build outputs & binaries (upload archives to GitHub Releases, never commit to git)
+dist/
+build/
+release_dist/
+tester_dist/
+*.asi
+*.exe
+*.dll
+*.zip
+*.acrhf
+*.log
+*.csv
+*.pdb
+*.obj
+
+# Game archives & extracted assets (never commit copyrighted files)
+*.forge
+*.forge.*
+*.Animation
+*.ActionBlock
+*.data
+
+# Python & OS clutter
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
