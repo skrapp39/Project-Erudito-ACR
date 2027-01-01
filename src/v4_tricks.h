@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// ACR_APS.asi (AC: Advanced Puppeteering System) - Unified Trick & Alias Engine
+// ACR_Erudito.asi (Project Erudito) - Unified Trick & Alias Engine
 // Ticket: T-056-parkour
 // Scope: Shared Frame-0 Arc + Havok Capsule-Tuck pipeline for Layer 4 Flips
 //        (LB+X/Y/B) and v4.70+ 3-Part Native Vaults (Entry/Over/Exit), RT-only
@@ -195,8 +195,8 @@ static UnifiedArcPlan ComputeUnifiedImpulseArc(
             plan.horiz_scale = raw_long_ray ? std::clamp(target_d / raw_long, 0.40f, 1.05f) : 1.00f;
             plan.dz_lift = 0.0f;
             if (is_flat_open) {
-                // v5.78: Keep flat-ground open jumps grounded (removed +0.28..+0.34m artificial hover-pop!)
-                plan.pop_h = (band == 2u) ? 0.06f : ((band == 1u) ? 0.02f : 0.00f);
+                // v6.18 (Pass 96L): Clean grounded Two-Foot arc clearance (zero floor sink, zero floaty hover!)
+                plan.pop_h = (band == 2u) ? 0.22f : ((band == 1u) ? 0.16f : 0.10f);
             } else if (band == 2u) {
                 plan.pop_h = std::min(0.60f, 0.14f * ji_pop_scale);
             } else if (band == 1u && g_st.vault_ji_breakout_fired_f != 0u) {
@@ -213,8 +213,8 @@ static UnifiedArcPlan ComputeUnifiedImpulseArc(
             plan.horiz_scale = is_wall_rebound_s1 ? std::max(s, 0.65f) : s;
             plan.dz_lift = 0.0f;
             if (is_flat_open) {
-                // v5.78: Keep flat-ground open jumps grounded (removed +0.24..+0.28m artificial hover-pop!)
-                plan.pop_h = (band == 2u) ? 0.04f : 0.00f;
+                // v6.18 (Pass 96L): Clean grounded Two-Foot LT arc clearance (zero floor sink!)
+                plan.pop_h = (band == 2u) ? 0.16f : ((band == 1u) ? 0.12f : 0.08f);
             } else if (band == 2u) {
                 plan.pop_h = std::min(0.45f, 0.08f * ji_pop_scale);
             } else {
@@ -587,6 +587,47 @@ extern "C" void __cdecl PrepareArcFlipStage1Helper(uint8_t* frame_ebp) {
     g_st.presolve_valid = 1u;  // 1=Flip
 }
 
+// v6.17 (Pass 96H): Physical Havok Upward Overhead Ceiling Sweep for Flips (verified RO callee +0x0BC6370, 0 new hooks!).
+// Sweeps a horizontal capsule straight UP from Ezio's head (z+1.68m..z+3.55m) at d=0.0m (directly overhead) and d=0.85m
+// (ahead into the flip apex) to find the exact underside of arches/balconies/beams/overhangs so Ezio drives OUT flat
+// instead of popping +0.72m UP into the ceiling and stalling on Havok 0x0C contact!
+static float ProbeFlipOverheadCeilingCap(FnSweepCapsuleClearance fn_sweep, void* human_void,
+                                         const Vec4& pos, float fx, float fy,
+                                         float* out_hit_z = nullptr) {
+    if (out_hit_z) *out_hit_z = 99.0f;
+    if (fn_sweep == nullptr) return 9.0f;
+    if (g_base != 0 && human_void == nullptr) return 9.0f;
+    float ufx = fx, ufy = fy;
+    const float fl = std::sqrt(ufx * ufx + ufy * ufy);
+    if (fl > 1e-4f) { ufx /= fl; ufy /= fl; }
+    else { ufx = 0.0f; ufy = 1.0f; }
+    alignas(16) const Vec4 dir_up = {0.0f, 0.0f, 1.0f, 0.0f};
+    alignas(16) const Vec4 axis_h = {ufx, ufy, 0.0f, 0.0f};
+    const uint32_t col_filter = (g_base != 0u) ? *reinterpret_cast<const uint32_t*>(g_base + 0x235F1B0u) : 0u;
+    constexpr float kStartZOff = 1.68f;
+    constexpr float kCapRad    = 0.22f;
+    constexpr float kCapHalfL  = 0.12f;
+    constexpr float kSweepDist = 1.65f;
+    float best_cap = 9.0f;
+    float lowest_hit_z = 99.0f;
+    const float dists[2] = {0.0f, 0.85f};
+    for (int di = 0; di < 2; ++di) {
+        const float d = dists[di];
+        alignas(16) const Vec4 org = {pos.x + d * ufx, pos.y + d * ufy, pos.z + kStartZOff, 1.0f};
+        const float frac = fn_sweep(human_void, nullptr, &org, &dir_up, &axis_h,
+                                    kCapRad, kCapHalfL, kSweepDist, 0u, 0u, 1u, col_filter, 0u);
+        if (!std::isfinite(frac) || frac < 0.0f || frac >= 0.995f) continue;
+        // At d=0.85m ahead, frac<=0.01 means the capsule started inside a vertical front wall/crate (NOT a ceiling!).
+        if (di > 0 && frac <= 0.01f) continue;
+        const float hz = (pos.z + kStartZOff + kCapRad) + frac * kSweepDist;
+        if (hz < lowest_hit_z) lowest_hit_z = hz;
+        const float cap = std::max(0.0f, frac * kSweepDist - 0.25f);
+        if (cap < best_cap) best_cap = cap;
+    }
+    if (out_hit_z) *out_hit_z = lowest_hit_z;
+    return best_cap;
+}
+
 extern "C" void __cdecl SyncArcFlipDurationHelper(uint32_t /*human_edi*/, uint8_t* frame_ebp) {
     const uint8_t was_valid = g_st.presolve_valid;
     g_st.presolve_valid = 0;
@@ -954,6 +995,12 @@ extern "C" void __cdecl SyncArcFlipDurationHelper(uint32_t /*human_edi*/, uint8_
         const uint16_t w_cnt = static_cast<uint16_t>(*w_cnt_hdr & 0x3FFFu);
         if (w_ptr == nullptr || w_cnt < 1u || w_cnt > kMaxArcBlendWeights) return;
 
+        if (v_mode == 1u && g_st.vault_mirror_locked_f == 0u) {
+            g_st.vault_mirror_f = (v_style == 2u || v_style == 3u)
+                ? ResolveVaultMirrorSide(v_style, g_st.player_rotation.x, g_st.player_rotation.y, 0u)
+                : 0u;
+            g_st.vault_mirror_locked_f = (v_style == 2u || v_style == 3u) ? 1u : 0u;
+        }
         const bool use_mir = (g_st.vault_mirror_f != 0u);
         uint32_t out_alias = (v_mode == 1u) ? GetVaultEntryAlias(v_style, false) : GetVaultExitAlias(v_style, false);
         void* host_act_ptr = FindVaultActionWithMirrorFallback(
@@ -1067,7 +1114,19 @@ extern "C" void __cdecl SyncArcFlipDurationHelper(uint32_t /*human_edi*/, uint8_
         g_st.arc_pushoff_dur = t_pushoff;
         g_st.arc_target_vis_dur = t_vis;
         g_st.arc_wall_elapsed = dt0;
-        g_st.arc_s2_overflow_dt = 0.0f;
+        // v6.17 (Pass 96A): When roof_lip Kong (ctx=2) already started 0x8E83C41E during Phase 1 (~94ms),
+        // continue from elapsed progress instead of restarting 0x8E83C41E back to t=0.0s (fixes seq=66 double-play)!
+        float carry_resume_t = 0.0f;
+        if (v_mode == 2u && g_st.vault_from_roof_lip_f != 0u && g_st.vault_context_clip == 2u &&
+            v_style == 1u && g_st.last_alias == out_alias) {
+            const float cur_t = (action_comp != 0u) ? SafeGetCurrentTime(action_comp) : 0.0f;
+            if (std::isfinite(cur_t) && cur_t > 0.005f) {
+                carry_resume_t = std::min(0.14f, cur_t);
+            } else if (g_st.vault_over_ticks > 0u) {
+                carry_resume_t = std::min(0.14f, static_cast<float>(g_st.vault_over_ticks) * (1.0f / 60.0f));
+            }
+        }
+        g_st.arc_s2_overflow_dt = carry_resume_t;
         g_st.arc_cur_sample_stage = 1;
         g_st.arc_cur_sample_u = u0;
         g_st.arc_state_cached = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arc_state));
@@ -1091,6 +1150,7 @@ extern "C" void __cdecl SyncArcFlipDurationHelper(uint32_t /*human_edi*/, uint8_
             g_st.v4_vault_entry_rt = 1u;
         } else {
             g_st.vault_entry_anim_var = 0u;
+            g_st.vault_mirror_locked_f = 0u;
             g_st.on_vault_f = 0u;
         }
         g_st.on_ground_f = 0;
@@ -1194,27 +1254,41 @@ extern "C" void __cdecl SyncArcFlipDurationHelper(uint32_t /*human_edi*/, uint8_
         if (g_cfg.log_actions != 0) LogLine("[TRICK] host alias 0x%08X not in ActionComp (skip)", out_alias);
         return;
     }
-    // v5.78: Restore crisp cut-in on Flips (AutoBlend=off + Frame0FlipCutFlags=2) so upright JUMP_S1 never
-    // blends/crushes into inverted tucked Flip rotation! (Roll & Crouch keep smooth skeletal cross-fade!)
-    ApplyHostAutoBlendFlag(host_act_ptr, true);
+    // v6.18 (Pass 96L): Unlock smooth 0.15s eased AROLLBROLL cross-fade on ALL Naoe Flips
+    // (upright Frame-0 poses 13363/13370/294 blend cleanly from Vault/Swing/Jump/Wall/Eagle with zero squash!)
+    ApplyHostAutoBlendFlag(host_act_ptr, false);
 
     const float t_orig = d_s1 + d_s2;
     const float tau_split = d_s1 / t_orig;
     float h_pop = 0.0f;
     float t_arc = t_orig;
-    const float t_pushoff = 0.0f;  // Frame-0 instant cut for Flips
+    float t_pushoff = 0.0f;  // 0.0f for normal flips (blended Frame-0); >0 on LOF for native Eagle/Hang/Bar spring-off!
     float t_vis = t_orig;
     float horiz_scale = 1.0f;
 
     // Layer 4 Flips (LB+X/Y/B or Quick-Flip LB tap)
+    const bool is_high_lof_pose_arc = (orig_s2_alias == 0x23A949B2u);
+    uint8_t lof_flip_mode = 0u;
     if (is_lof_arc || is_haybale_arc) {
-        // v4.50 Haybale / LOF Flip: preserve exact native 0x0800 trajectory (h_pop=0, t_arc=t_orig)
-        // and blend flip continuously across the ENTIRE travel distance right into the haybale entry!
+        // v6.18 (Pass 96L): 3-Beat Height-Tiered Leap of Faith Flow (exact 0x0800 trajectory: h_pop=0, t_arc=t_orig):
+        //   Beat 1 (t_pushoff): Native Eagle Takeoff (0x23A949B7/B1 ~0.24s) or Hang/Bar spring-off (~0.16s) before Flip!
+        //   Beat 2 & 3:
+        //     - Tier 2 Big Heights (|dz| >= 10m & t_arc >= 1.50s): Flip spans first ~half of drop, then smoothly
+        //       unfolds over 0.35s eased AROLLBROLL into 0x23A949B2 open-arms eagle dive -> 0x23A949B5 deep swan-dive!
+        //     - Tier 1 Medium Haycarts (|dz| < 10m or t_arc < 1.50s): Smooth Flip straight into crouch/tuck hay entry!
         h_pop = 0.0f;
         t_arc = t_orig;
-        t_vis = t_arc * 0.96f;
-        if (t_vis < 0.68f) t_vis = 0.68f;
-        if (t_vis > 2.80f) t_vis = 2.80f;
+        const float drop_abs = std::fabs(g_st.presolve_ab_dz);
+        if (orig_s1_alias == 0x23A949B7u || orig_s1_alias == 0x23A949B1u) {
+            if (t_arc >= 1.15f) t_pushoff = std::clamp(d_s1 * 0.85f, 0.14f, 0.26f);
+        }
+        const float rem_after_push = std::max(0.50f, t_arc - t_pushoff);
+        if (is_high_lof_pose_arc && drop_abs >= 10.0f && t_arc >= 1.50f) {
+            t_vis = std::clamp(rem_after_push * 0.50f, 0.82f, 1.12f);
+            lof_flip_mode = 1u;
+        } else {
+            t_vis = std::clamp(rem_after_push * 0.92f, 0.68f, 1.45f);
+        }
     } else {
         h_pop = ComputeFlipShortArcPopHeight(g_st.presolve_ab_horiz, g_st.presolve_ab_dz, is_open_untargeted, open_tier);
         t_arc = ComputeFlipScaledDuration(t_orig, h_pop, is_open_untargeted, open_tier);
@@ -1245,7 +1319,7 @@ extern "C" void __cdecl SyncArcFlipDurationHelper(uint32_t /*human_edi*/, uint8_
         }
     }
 
-    // v4.64 B2: Pre-launch ceiling/beam headroom auto-tuck & intermediate obstacle clearance on Flips!
+    // v4.64 B2 + v6.17 (Pass 96H): Pre-launch ceiling/beam headroom auto-tuck & physical Havok ceiling probe!
     const float trick_clear_pop = g_st.presolve_clear_pop_h;
     const float trick_max_pop = g_st.presolve_max_pop_h;
     const float trick_bow_x = is_open_untargeted ? 0.0f : g_st.presolve_out_bow_x;
@@ -1270,6 +1344,52 @@ extern "C" void __cdecl SyncArcFlipDurationHelper(uint32_t /*human_edi*/, uint8_
             LogLine("[B2_HEADROOM_TUCK] FLIP pop=%.2fm->%.2fm cap=%.2fm",
                     static_cast<double>(orig_pop), static_cast<double>(h_pop), static_cast<double>(trick_max_pop));
         }
+    }
+    if (!is_lof_arc && !is_haybale_arc) {
+        FnSweepCapsuleClearance fn_ceil = ResolveSweepCapsuleClearance();
+        if (fn_ceil != nullptr) {
+            void* ceil_human = (g_base != 0)
+                ? (ValidatePlayerHumanPtr(human_base) ? reinterpret_cast<void*>(static_cast<uintptr_t>(human_base)) : nullptr)
+                : reinterpret_cast<void*>(static_cast<uintptr_t>(human_base));
+            Vec4 ceil_pos = g_st.player_coords;
+            if (g_base != 0 && IsSafeReadablePtr(g_st.pEntity, 0x50u)) {
+                ceil_pos = *reinterpret_cast<const Vec4*>(static_cast<uintptr_t>(g_st.pEntity) + 0x40u);
+            }
+            float cfx = g_st.direction_input.x, cfy = g_st.direction_input.y;
+            if (cfx * cfx + cfy * cfy <= 1e-4f) { cfx = g_st.cam_forward.x; cfy = g_st.cam_forward.y; }
+            if (cfx * cfx + cfy * cfy <= 1e-4f) { cfx = g_st.player_rotation.x; cfy = g_st.player_rotation.y; }
+            float hit_z = 99.0f;
+            const float ceil_cap = ProbeFlipOverheadCeilingCap(fn_ceil, ceil_human, ceil_pos, cfx, cfy, &hit_z);
+            if (ceil_cap < h_pop - 0.01f) {
+                [[maybe_unused]] const float orig_pop = h_pop;
+                h_pop = std::max(0.0f, ceil_cap);
+                if (is_open_untargeted && ceil_cap < 0.25f) {
+                    horiz_scale = std::min(1.05f, horiz_scale * 1.18f);  // Go OUT under ceiling, not UP into it!
+                }
+                t_arc = ComputeFlipScaledDuration(t_orig, h_pop, is_open_untargeted, open_tier);
+                if (is_open_untargeted) {
+                    t_arc = std::clamp(t_arc, 0.72f, 0.90f);
+                    t_vis = std::min(t_arc * 0.95f, 0.85f);
+                } else {
+                    t_vis = std::clamp(t_arc * 0.95f, 0.60f, 2.40f);
+                }
+                if (g_cfg.log_actions != 0) {
+                    LogLine("[FLIP_CEIL_OUT] hit_z=%+.2fm pop=%.2fm->%.2fm hscale=%.2f",
+                            static_cast<double>(hit_z - ceil_pos.z),
+                            static_cast<double>(orig_pop), static_cast<double>(h_pop), static_cast<double>(horiz_scale));
+                }
+            }
+        }
+    }
+
+    // v6.22 (Pass 96P): Normal Bar-Swing -> Flip -> Landing Release Blend (0 new hooks!).
+    // Reuses Pass 96M's 0.000m Beat-1 -> Beat-2 direct hot-swap so Bar-Swing flips (0x0292655B) play a crisp
+    // 90..130ms bar-release window first, then cross-fade smoothly (0.15s eased AROLLBROLL) into the Flip over the arc!
+    if (!is_lof_arc && !is_haybale_arc && orig_s1_alias == 0x0292655Bu && t_arc >= 0.68f) {
+        t_pushoff = std::clamp(d_s1 * 0.48f, 0.09f, 0.13f);
+        const float swing_rem = std::max(0.50f, t_arc - t_pushoff);
+        t_vis = is_open_untargeted ? std::clamp(swing_rem * 0.94f, 0.54f, 0.80f)
+                                   : std::clamp(swing_rem * 0.94f, 0.54f, 1.80f);
     }
 
     // Save vanilla Stage 1 & Stage 2 trajectory weights & end matrix for exact root sampling
@@ -1329,6 +1449,10 @@ extern "C" void __cdecl SyncArcFlipDurationHelper(uint32_t /*human_edi*/, uint8_
     g_st.arc_orig_s1_act = g_st.presolve_s1_act;
     g_st.arc_orig_s2_act = g_st.presolve_s2_act;
     g_st.arc_flip_host_alias = out_alias;
+    g_st.arc_is_lof_flip_f = lof_flip_mode;
+    g_st.arc_lof_handoff_done_f = 0u;
+    g_st.arc_lof_flip_dur = t_vis;
+    g_st.arc_lof_flip_start_w = t_pushoff;
     g_st.arc_open_flat = is_open_untargeted ? 1u : 0u;
     g_st.arc_orig_d_s1 = d_s1;
     g_st.arc_orig_d_s2 = d_s2;
@@ -1342,7 +1466,7 @@ extern "C" void __cdecl SyncArcFlipDurationHelper(uint32_t /*human_edi*/, uint8_
     g_st.arc_cur_sample_u = u0;
     g_st.arc_state_cached = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arc_state));
     g_st.arc_spline_bit4_seen = 0;
-    g_st.pending_frame0_flip_launch = 1;
+    g_st.pending_frame0_flip_launch = (t_pushoff > 0.01f) ? 0u : 1u;
 
     g_st.arc_wall_rebound_align = 0u;
     std::memset(g_st.arc_wall_facing_mat, 0, sizeof(g_st.arc_wall_facing_mat));
@@ -1454,7 +1578,7 @@ static void ApplyFlipPlayRateAndSeek(
     } else {
         raw_dur = (fn_get_total_dur != nullptr) ? fn_get_total_dur(comp_ptr, nullptr, 0) : 0.0f;
         if (!(raw_dur > 0.05f && raw_dur < 10.0f)) {
-            raw_dur = (host_alias == ALIAS_HOST_F3_96) ? 0.533333f : 0.866667f;
+            raw_dur = (host_alias == ALIAS_HOST_F1_27) ? 0.833333f : 0.866667f;
         }
         if (g_cfg.flip_entry_seek_sec > 0.0f) {
             seek_raw = g_cfg.flip_entry_seek_sec * (raw_dur / 0.866667f);
@@ -1463,12 +1587,13 @@ static void ApplyFlipPlayRateAndSeek(
         }
         const float rem_raw = (raw_dur - seek_raw > 0.05f) ? (raw_dur - seek_raw) : 0.05f;
         rate = rem_raw / g_st.arc_target_vis_dur;
-        // v6.06 (Pass 92): Unified athletic flip pace (FlipMaxPlayRate = 0.95x cap RT == LT; 0.78x athletic floor
-        // on normal parkour flips so short/medium drops never drag in slow-mo, stretching to 0.45x only on huge >1.35s drops!).
+        // v6.17 (Pass 96H-3): Unified readable athletic pace across all 3 Naoe flips (#96 0.867s, #95 0.867s, #27 0.833s):
+        // FlipMaxPlayRate = 1.15x cap, 0.95x normal floor (0.55x long drop floor) — crisp without fast-forward blur!
         const float max_flip_rate = (g_cfg.flip_max_play_rate >= 0.70f && g_cfg.flip_max_play_rate <= 2.60f)
                                         ? g_cfg.flip_max_play_rate
-                                        : 0.95f;
-        const float min_flip_rate = (g_st.arc_target_vis_dur > 1.35f) ? 0.45f : std::min(max_flip_rate, 0.78f);
+                                        : 1.15f;
+        const float min_flip_rate = (g_st.arc_is_lof_flip_f != 0u) ? 0.72f
+                                  : ((g_st.arc_target_vis_dur > 1.35f) ? 0.55f : std::min(max_flip_rate, 0.95f));
         if (rate < min_flip_rate) rate = min_flip_rate;
         if (rate > max_flip_rate) rate = max_flip_rate;
     }
@@ -1483,6 +1608,7 @@ static void ApplyFlipPlayRateAndSeek(
             g_st.flip_clip_raw_dur = raw_dur;
             g_st.flip_clip_start_t = start_t;
             g_st.flip_clip_rate = rate;
+            g_st.arc_lof_flip_dur = (rate > 0.05f) ? ((raw_dur - seek_raw) / rate) : 0.80f;
         }
     }
     if (out_raw_dur) *out_raw_dur = raw_dur;
@@ -1541,7 +1667,9 @@ extern "C" void __cdecl LaunchArcFlipFrame0Helper(uint32_t human_edi, uint32_t a
     }
 
     float raw_dur = 0.0f, seek_raw = 0.0f, rate = 1.0f;
-    ApplyFlipPlayRateAndSeek(action_comp_esi, g_st.arc_flip_host_alias, 0.0f, &raw_dur, &seek_raw, &rate);
+    const float init_elapsed = (g_st.arc_is_vault_f == 2u && g_st.arc_s2_overflow_dt > 0.005f)
+                                   ? g_st.arc_s2_overflow_dt : 0.0f;
+    ApplyFlipPlayRateAndSeek(action_comp_esi, g_st.arc_flip_host_alias, init_elapsed, &raw_dur, &seek_raw, &rate);
 }
 
 extern "C" void __cdecl ApplyArcFlipStage2DurationHelper(uint32_t human_in_air_esi, uint8_t* frame_ebp) {
@@ -1667,6 +1795,7 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
             if (!on_live_spline) {
                 if (g_st.live_arc_rate_active != 0) {
                     if (g_st.flip_playrate_active == 0 && g_st.wallrun_boost_active == 0 &&
+                        g_st.wall_settle_rate_active == 0 &&
                         g_st.roll_rate_active == 0 && g_st.vault_wide_rate_active == 0 && g_st.crouch_on == 0) {
                         SafeSetLayerPlayRate(ac_live, 1.0f);
                     }
@@ -1717,10 +1846,14 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
                 const float t_rem = (t_total_live - g_st.live_arc_elapsed) / live_rate;
                 // v5.95 (Pass 81): Retired [MIDAIR_RETARGET] per-frame [arc_st+0xE0/0xE4/0xE8] mutation
                 // (additive residual drift mid-spline overshot targeted A/B arcs into 26..39 m/s wall slams -> FALL!).
-                // v5.56: Gentle mid-air Havok capsule tuck on non-trick LT/RT/Chase jumps & swing releases (restored by tau>=0.80)
+                // v5.56 / v6.18 (Pass 96L): Gentle mid-air Havok capsule tuck on non-trick LT/RT/Chase jumps & swings,
+                // EXCEPT flat-ground open jumps (last_jump_was_flat_open_f==1) where lifting capsule bottom +0.22m sank feet into floor!
+                const bool is_flat_open_arc = (g_st.last_jump_was_flat_open_f != 0u) ||
+                                              (g_st.flat_ground_open_jump_f != 0u && g_st.has_locked_target == 0u);
                 const bool allow_jump_tuck =
                     (g_cfg.enable_tuck_capsule != 0) &&
                     (g_st.target_rank_mode != 0u || g_st.active_layer == LAYER_CHASE) &&
+                    !is_flat_open_arc &&
                     (g_st.live_arc_s1_alias != 0x01157C6Bu) &&
                     !IsLeapOfFaithAlias(g_st.live_arc_s1_alias) &&
                     !IsLeapOfFaithAlias(g_st.live_arc_s2_alias) &&
@@ -1760,7 +1893,7 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
                                                  ? SafeFindAction(ac_live, out_alias, fn_find)
                                                  : nullptr;
                         if (host_act_ptr != nullptr && fn_sub != nullptr) {
-                            ApplyHostAutoBlendFlag(host_act_ptr, true);  // v5.78: Crisp Flip start (zero upright->inverted torso crush!)
+                            ApplyHostAutoBlendFlag(host_act_ptr, false);  // v6.18 (Pass 96L): Smooth 0.15s eased AROLLBROLL mid-air Flip blend!
                             // Transfer saved vanilla Stage 1/2 root-sample state so SampleActionRoot has 0.000m jump!
                             const uint16_t s1c = static_cast<uint16_t>(g_st.live_arc_s1_weights_view.count_flags & 0x3FFFu);
                             if (s1c == 0u) {
@@ -1775,8 +1908,10 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
                             std::memcpy(g_st.arc_orig_s1_end_mat, g_st.live_arc_s1_end_mat, 64);
 
                             const uint8_t req_kind = g_st.midair_flip_kind;
-                            [[maybe_unused]] const uint32_t old_s2_alias = g_st.live_arc_s2_alias;
-                            float t_vis_mid = t_rem * 0.95f;
+                            const uint32_t old_s2_alias = g_st.live_arc_s2_alias;
+                            const bool is_midair_lof = (old_s2_alias == 0x23A949B2u) &&
+                                                       (std::fabs(g_st.live_arc_ab_dz) >= 10.0f) && (t_rem >= 1.25f);
+                            float t_vis_mid = is_midair_lof ? std::clamp(t_rem * 0.50f, 0.80f, 1.05f) : (t_rem * 0.95f);
                             if (t_vis_mid < 0.52f) t_vis_mid = 0.52f;
                             if (t_vis_mid > 2.60f) t_vis_mid = 2.60f;
 
@@ -1785,6 +1920,9 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
                             g_st.arc_orig_s1_act = g_st.live_arc_s1_act;
                             g_st.arc_orig_s2_act = g_st.live_arc_s2_act;
                             g_st.arc_flip_host_alias = out_alias;
+                            g_st.arc_is_lof_flip_f = is_midair_lof ? 1u : 0u;
+                            g_st.arc_lof_handoff_done_f = 0u;
+                            g_st.arc_lof_flip_dur = 0.78f;
                             g_st.arc_open_flat = 0;
                             g_st.arc_orig_d_s1 = g_st.live_arc_d_s1;
                             g_st.arc_orig_d_s2 = g_st.live_arc_d_s2;
@@ -1793,6 +1931,7 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
                             g_st.arc_pushoff_dur = 0.0f;
                             g_st.arc_target_vis_dur = t_vis_mid;
                             g_st.arc_wall_elapsed = (g_st.live_arc_elapsed > dt_anim) ? ((g_st.live_arc_elapsed - dt_anim) / live_rate) : 0.0f;
+                            g_st.arc_lof_flip_start_w = g_st.arc_wall_elapsed;
                             g_st.live_arc_rate_active = 0;
                             g_st.live_arc_play_rate = 1.0f;
                             g_st.arc_s2_overflow_dt = 0.0f;
@@ -1993,12 +2132,18 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
                             g_st.midair_dive_req_ticks = 0u;
                         }
                     }
-                } else if (g_st.rt_vault_air_blend_armed != 0u && g_st.rt_vault_air_blend_alias == 0u &&
+                } else if (((g_st.rt_vault_air_blend_armed != 0u) ||
+                            (g_st.v4_air_vault_timing_ticks > 0u && g_st.v4_vault_entry_rt != 0u &&
+                             g_st.live_arc_is_open == 0u && g_st.live_arc_ab_horiz >= 1.05f &&
+                             !IsLeapOfFaithAlias(cur_a_live) &&
+                             cur_a_live != 0x0121A149u && cur_a_live != 0x0121A151u &&
+                             cur_a_live != 0x011E555Bu && cur_a_live != 0x011E555Cu)) &&
+                           g_st.rt_vault_air_blend_alias == 0u &&
                            g_st.midair_dive_active == 0u && g_st.arc_flip_host_alias == 0u &&
                            cur_a_live == g_st.live_arc_s2_alias) {
-                    // v6.12 (Pass 95C-2): Blend Stage-2 airborne jump pose smoothly into Vault Entry (#107/#97/#98)
-                    // over the final approach (~0.36s or u>=0.35) BEFORE obstacle contact — keeps Stage-1 100% native
-                    // jump takeoff and locks 0.000m parabolic spline root via RouteSampleActionRootHelper!
+                    // v6.12/v6.17 (Pass 96A): Blend Stage-2 airborne jump pose smoothly into Vault Entry (#107/#97/#98)
+                    // over the final approach (~0.36s or u>=0.35) BEFORE obstacle contact — now also fires dynamically
+                    // on mid-air RB taps & Vault #1 -> Jump -> Vault #2 chains, locking L/R mirror into VAULT_TR_ANIM!
                     if (g_st.v4_air_vault_timing_ticks == 0u || t_rem < 0.12f ||
                         g_st.live_arc_s2_act == 0u || g_st.live_arc_s2_weights_view.ptr == nullptr ||
                         !EnsureActionCompReadyOrEvict(ac_live)) {
@@ -2017,7 +2162,12 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
                             uint8_t v_style = (g_st.vault_entry_anim_var >= 1u && g_st.vault_entry_anim_var <= 3u)
                                                   ? g_st.vault_entry_anim_var
                                                   : ((g_st.v4_vault_variant >= 1u && g_st.v4_vault_variant <= 3u)
-                                                         ? g_st.v4_vault_variant : 1u);
+                                                         ? g_st.v4_vault_variant : 0u);
+                            if (v_style < 1u || v_style > 3u) {
+                                g_st.v4_vault_rng_idx = static_cast<uint8_t>((g_st.v4_vault_rng_idx + 1u) % 3u);
+                                v_style = static_cast<uint8_t>(g_st.v4_vault_rng_idx + 1u);
+                                g_st.v4_vault_variant = v_style;
+                            }
                             FnFindActionForTest fn_find = ResolveFindActionFn();
                             FnSubmitAction fn_sub = g_test_submit_action;
                             FnResetWeights fn_rst_w = g_test_reset_weights;
@@ -2026,9 +2176,13 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
                             if (fn_rst_w == nullptr && g_base != 0) fn_rst_w = reinterpret_cast<FnResetWeights>(g_base + 0x017FB10u);
                             if (fn_set_w == nullptr && g_base != 0) fn_set_w = reinterpret_cast<FnSetWeight>(g_base + 0x017FA30u);
                             if (v_style == 2u || v_style == 3u) {
-                                g_st.vault_mirror_f = ResolveVaultMirrorSide(v_style, g_st.player_rotation.x, g_st.player_rotation.y, 0u);
+                                if (g_st.vault_mirror_locked_f == 0u) {
+                                    g_st.vault_mirror_f = ResolveVaultMirrorSide(v_style, g_st.player_rotation.x, g_st.player_rotation.y, 0u);
+                                }
+                                g_st.vault_mirror_locked_f = 1u;
                             } else {
                                 g_st.vault_mirror_f = 0u;
+                                g_st.vault_mirror_locked_f = 0u;
                             }
                             const bool use_mir = (g_st.vault_mirror_f != 0u);
                             uint32_t entry_alias = GetVaultEntryAlias(v_style, false);
@@ -2140,7 +2294,7 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
     if (owner_ent != g_st.pEntity) return;
 
     const uint32_t cur_alias = *reinterpret_cast<const uint32_t*>(frame_ebp - 0x64);
-    const bool in_stage1 = (cur_alias == g_st.arc_orig_s1_alias);
+    bool in_stage1 = (cur_alias == g_st.arc_orig_s1_alias);
     const bool in_stage2 = (cur_alias == g_st.arc_flip_host_alias);
     if (!in_stage1 && !in_stage2) return;
 
@@ -2159,16 +2313,16 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
     const float t_pushoff = g_st.arc_pushoff_dur;
     if (!(d_s1 > 0.04f && d_s2 > 0.05f && t_arc > 0.05f)) return;
 
-    // v5.54: Flip Mid-Air Geometry Freeze Root Fix!
-    // HumanInAir::Tick (+0x006D79A0) clears [esi+0x1D3] bit 0x04 ("SplineActive") on Havok contact (0x0C) during
-    // untargeted/open arcs, skipping SetMoverMatrix (+0x19C040). On FROMAI+IgnoreGravity Flip hosts (0x20136CF7/8),
-    // leaving Channel 0 active with zero gravity suspends Ezio motionless in mid-air! Detect bit-4 clearing and
-    // hand off immediately to native 0x21 Fall (restoring capsule + Havok gravity + catch/roll).
-    if (g_st.arc_is_vault_f == 0u && (g_base == 0u || IsSafeReadablePtr(human_in_air_esi, 0x1E0u))) {
+    // v5.54 / v6.19 (Pass 96M): Flip Mid-Air Geometry Freeze Root Fix (never false-abort during native Beat-1 Stage 1!).
+    if (!in_stage1 && g_st.arc_is_vault_f == 0u && g_st.arc_lof_handoff_done_f == 0u &&
+        (g_base == 0u || IsSafeReadablePtr(human_in_air_esi, 0x1E0u))) {
         const uint8_t f1d3 = *reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(human_in_air_esi) + 0x1D3u);
+        const bool is_any_flip_host = IsIgnoreGravityFlipHost(g_st.arc_flip_host_alias) ||
+                                      (g_st.arc_flip_host_alias == ALIAS_HOST_F1_27) ||
+                                      (g_cfg.flip3_alias != 0u && g_st.arc_flip_host_alias == g_cfg.flip3_alias);
         if ((f1d3 & 0x04u) != 0u) {
             g_st.arc_spline_bit4_seen = 1u;
-        } else if (g_st.arc_spline_bit4_seen != 0u && IsIgnoreGravityFlipHost(g_st.arc_flip_host_alias)) {
+        } else if (g_st.arc_spline_bit4_seen != 0u && is_any_flip_host) {
             const float tau_ab = std::clamp(g_st.arc_wall_elapsed / t_arc, 0.0f, 1.0f);
             const uint32_t ab_host = g_st.arc_flip_host_alias;
             const uint8_t ab_open = g_st.arc_open_flat;
@@ -2225,9 +2379,73 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
     if (tau < 0.0f) tau = 0.0f;
     if (tau > 1.0f) tau = 1.0f;
 
-    // Havok Capsule Tuck strictly for active Layer-4 Flips (ZERO capsule shrink on VAULT_CARRY_ARC!)
-    if (g_st.arc_is_vault_f == 0u) {
+    // Havok Capsule Tuck strictly for active Layer-4 Flips (ZERO capsule shrink on VAULT_CARRY_ARC or post-handoff LOF!)
+    if (g_st.arc_is_vault_f == 0u && g_st.arc_lof_handoff_done_f == 0u) {
         UpdatePlayerFlipCapsule(human_ent, tau);
+    }
+
+    // v6.18 (Pass 96L): Tall-Drop Flip -> Leap of Faith Eagle Pose Cross-Fade (Option A: real >=10m 0x23A949B2 LOF only!).
+    // Triggers at ~68% of the Flip (right before standing upright, matching open-arms eagle orientation!) with >=0.35s
+    // remaining, using 10296's eased 0.35s AROLLBROLL blend into 0x23A949B2 at ~48% (hdz=-0.15->+0.27m, 1.26m eagle span,
+    // ZERO 180-deg upside-down whip-back!) -> ACR natively flows into 0x23A949B5 deep swan-dive with 0.000m haycart lock!
+    if (!in_stage1 && g_st.arc_is_vault_f == 0u &&
+        g_st.arc_is_lof_flip_f != 0u && g_st.arc_lof_handoff_done_f == 0u) {
+        const float flip_el = next_w - g_st.arc_lof_flip_start_w;
+        const float flip_dur = (g_st.arc_lof_flip_dur > 0.30f && g_st.arc_lof_flip_dur < 1.60f)
+                                   ? g_st.arc_lof_flip_dur : 0.90f;
+        const float t_rem_lof = t_arc - next_w;
+        if (flip_el >= (flip_dur * 0.68f) && t_rem_lof >= 0.35f) {
+            FnFindActionForTest fn_find = ResolveFindActionFn();
+            FnSubmitAction fn_sub = g_test_submit_action;
+            FnResetWeights fn_rst_w = g_test_reset_weights;
+            FnSetWeight fn_set_w = g_test_set_weight;
+            if (fn_sub == nullptr && g_base != 0) fn_sub = reinterpret_cast<FnSubmitAction>(g_base + 0x0180D30u);
+            if (fn_rst_w == nullptr && g_base != 0) fn_rst_w = reinterpret_cast<FnResetWeights>(g_base + 0x017FB10u);
+            if (fn_set_w == nullptr && g_base != 0) fn_set_w = reinterpret_cast<FnSetWeight>(g_base + 0x017FA30u);
+            constexpr uint32_t kLofStage2Alias = 0x23A949B2u;
+            void* lof_act_ptr = SafeFindAction(action_comp, kLofStage2Alias, fn_find);
+            if (lof_act_ptr != nullptr && fn_sub != nullptr) {
+                RestorePlayerFlipCapsule();
+                ApplyHostAutoBlendFlag(lof_act_ptr, false);
+                if (g_base == 0u || IsSafeReadablePtr(human_in_air_esi, 0x1E0u)) {
+                    *reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(human_in_air_esi) + 0x1D2u) &= static_cast<uint8_t>(~0x10u);
+                }
+                [[maybe_unused]] const uint32_t prev_host = g_st.arc_flip_host_alias;
+                *reinterpret_cast<uint32_t*>(arc_state + 0x1ECu) = kLofStage2Alias;
+                *reinterpret_cast<uint32_t*>(arc_state + 0x380u) = 0x80000000u;
+                *reinterpret_cast<uint32_t*>(frame_ebp - 0x64) = kLofStage2Alias;
+                *reinterpret_cast<uint32_t*>(frame_ebp - 0xD8) = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lof_act_ptr));
+                g_st.arc_flip_host_alias = kLofStage2Alias;
+                g_st.arc_lof_handoff_done_f = 1u;
+
+                void* comp_ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(action_comp));
+                const int ch_mask = (g_base != 0) ? static_cast<int>(*reinterpret_cast<const uint16_t*>(g_base + 0x1F31D80u)) : 0xFFFF;
+                fn_sub(comp_ptr, nullptr, kLofStage2Alias, 0, 0, ch_mask);
+                const uint16_t w_cnt_orig = static_cast<uint16_t>(g_st.arc_orig_s2_weights_view.count_flags & 0x3FFFu);
+                if (EnsureActionCompReadyOrEvict(action_comp) && w_cnt_orig > 0u && w_cnt_orig <= kMaxArcBlendWeights) {
+                    if (fn_rst_w != nullptr) fn_rst_w(comp_ptr, nullptr, 0);
+                    if (fn_set_w != nullptr) {
+                        for (uint16_t wi = 0; wi < w_cnt_orig; ++wi) {
+                            if (g_st.arc_orig_s2_weights_buf[wi] > 0.001f) {
+                                fn_set_w(comp_ptr, nullptr, wi, g_st.arc_orig_s2_weights_buf[wi], 0);
+                            }
+                        }
+                    }
+                }
+                SafeSetLayerPlayRate(action_comp, 1.0f);
+                const float raw_lof_dur = SafeGetTotalDuration(action_comp);
+                // Seek to ~48% of 0x23A949B2 (exact open-arms eagle wingspan onset, skipping head-first 0..33%!)
+                const float seek_lof = (raw_lof_dur > 0.30f && raw_lof_dur < 10.0f)
+                                           ? (raw_lof_dur * 0.48f) : 0.45f;
+                SafeSetCurrentTime(action_comp, seek_lof);
+                if (g_cfg.log_actions != 0) {
+                    LogLine("[FLIP_TO_LOF] host:0x%08X->0x23A949B2 tau=%.2f el=%.2f/%.2fs t_rem=%.2fs seek=%.2fs",
+                            prev_host, static_cast<double>(tau),
+                            static_cast<double>(flip_el), static_cast<double>(flip_dur),
+                            static_cast<double>(t_rem_lof), static_cast<double>(seek_lof));
+                }
+            }
+        }
     }
 
     // v5.29: Smooth Point-C Overhead Grab Handoff during B -> C Vault Carry (arc_is_vault_f == 2u):
@@ -2343,6 +2561,52 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
     *reinterpret_cast<float*>(arc_state + 0xE8u) = g_st.arc_orig_res_z + f_bow * g_st.arc_pop_height;
     const bool lock_world_yaw = (g_st.arc_wall_rebound_align == 1u);
 
+    // v6.19 (Pass 96M): Direct 0.000m Beat-1 -> Beat-2 Stage-1 -> Flip Hot-Swap!
+    // On tall 30m LOF arcs, Stage 1 (0x23A949B7 #6043) is 1.67s long while t_pushoff is 0.26s.
+    // Faking [ebp-0x40]=1.0 & [ebp-0x30]=d_s1 jumped t_norm from 0.09 -> 0.61 (+15m 1-frame teleport -> stutter + FLIP_ABORT!).
+    // Instead, submit the Flip directly with smooth 0.15s eased AROLLBROLL cross-fade, update [ebp-0x64]/[ebp-0xD8],
+    // and fall straight into continuous Stage-2 math (t_norm = tau, exact 0.000m continuity across Beat 1 -> Beat 2!).
+    if (in_stage1 && next_w_raw >= t_pushoff) {
+        FnFindActionForTest fn_find = ResolveFindActionFn();
+        FnSubmitAction fn_sub = g_test_submit_action;
+        FnResetWeights fn_rst_w = g_test_reset_weights;
+        FnSetWeight fn_set_w = g_test_set_weight;
+        if (fn_sub == nullptr && g_base != 0) fn_sub = reinterpret_cast<FnSubmitAction>(g_base + 0x0180D30u);
+        if (fn_rst_w == nullptr && g_base != 0) fn_rst_w = reinterpret_cast<FnResetWeights>(g_base + 0x017FB10u);
+        if (fn_set_w == nullptr && g_base != 0) fn_set_w = reinterpret_cast<FnSetWeight>(g_base + 0x017FA30u);
+        void* flip_act_ptr = SafeFindAction(action_comp, g_st.arc_flip_host_alias, fn_find);
+        if (flip_act_ptr != nullptr && fn_sub != nullptr) {
+            float ov = next_w_raw - t_pushoff;
+            if (ov < 0.0f) ov = 0.0f;
+            if (ov > dt) ov = dt;
+            g_st.arc_s2_overflow_dt = ov;
+            ApplyHostAutoBlendFlag(flip_act_ptr, false);
+            if (g_base == 0u || IsSafeReadablePtr(human_in_air_esi, 0x1E0u)) {
+                *reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(human_in_air_esi) + 0x1D2u) &= static_cast<uint8_t>(~0x10u);
+            }
+            void* comp_ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(action_comp));
+            const int ch_mask = (g_base != 0) ? static_cast<int>(*reinterpret_cast<const uint16_t*>(g_base + 0x1F31D80u)) : 0xFFFF;
+            fn_sub(comp_ptr, nullptr, g_st.arc_flip_host_alias, 0, 0, ch_mask);
+            if (EnsureActionCompReadyOrEvict(action_comp)) {
+                if (fn_rst_w != nullptr) fn_rst_w(comp_ptr, nullptr, 0);
+                if (fn_set_w != nullptr) fn_set_w(comp_ptr, nullptr, 0, 1.0f, 0);
+            }
+            float raw_dur_b2 = 0.0f, seek_b2 = 0.0f, rate_b2 = 1.0f;
+            ApplyFlipPlayRateAndSeek(action_comp, g_st.arc_flip_host_alias, ov, &raw_dur_b2, &seek_b2, &rate_b2);
+            g_st.arc_lof_flip_start_w = next_w;
+            *reinterpret_cast<uint32_t*>(frame_ebp - 0x64) = g_st.arc_flip_host_alias;
+            *reinterpret_cast<uint32_t*>(frame_ebp - 0xD8) = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(flip_act_ptr));
+            in_stage1 = false;
+            if (g_cfg.log_actions != 0) {
+                LogLine("[%s] s1=0x%08X->host=0x%08X t=%.2fs/%.2fs rate=%.2fx dur=%.2fs",
+                        (g_st.arc_is_lof_flip_f != 0u) ? "LOF_BEAT2_FLIP" : "SWING_BEAT2_FLIP",
+                        g_st.arc_orig_s1_alias, g_st.arc_flip_host_alias,
+                        static_cast<double>(next_w), static_cast<double>(t_arc),
+                        static_cast<double>(rate_b2), static_cast<double>(g_st.arc_target_vis_dur));
+            }
+        }
+    }
+
     if (in_stage1 && next_w_raw < t_pushoff) {
         float u_s1 = (g_st.arc_tau_split > 1e-4f) ? (tau / g_st.arc_tau_split) : 0.995f;
         if (u_s1 < 0.0f) u_s1 = 0.0f;
@@ -2360,7 +2624,7 @@ extern "C" void __cdecl SyncArcStage2TickHelper(uint32_t human_in_air_esi, uint8
         SetArcEndMatrixMode(arc_state, tau);
         *reinterpret_cast<float*>(frame_ebp - 0x38) = d_s1;
         *reinterpret_cast<float*>(frame_ebp - 0x3C) = d_s1 + dt - tau * t_orig;
-        *reinterpret_cast<float*>(frame_ebp - 0x30) = d_s1;
+        *reinterpret_cast<float*>(frame_ebp - 0x30) = tau * t_orig;
         *reinterpret_cast<float*>(frame_ebp - 0x40) = 1.0f;
         *reinterpret_cast<float*>(frame_ebp - 0xB4) = 1.0f;
     } else {
@@ -2465,26 +2729,27 @@ extern "C" uint32_t __cdecl SelectJumpTakeoffKindHelper(uint32_t cur_kind, uint3
                    ? g_st.anim_track_hspd_peak : flow_min;
     }
 
-    // v6.00 (Pass 86): Keep smooth running Stride (kind=0 -> 0x0A4C8C0E/0F) for moving jumps, crate climbs
-    // (dz <= +1.50m), medium gaps (horiz <= 4.00m), and moving A-taps / Force-Foot so short hops never snap
-    // both feet together (TWO_FOOT #5517) right before splitting into Stage-2 flight!
-    // Reserve TWO_FOOT (kind=1 -> 0x0112B589/AC) for standing/slow takeoffs, perched low-speed hops,
-    // steep drops (dz < -1.10m), tall climbs (dz > +1.50m), or big chasm leaps (horiz > 4.00m).
-    [[maybe_unused]] const bool is_manual_jump = (g_st.manual_jump_pulse_ticks > 0u) || (g_st.a_press_jump_f != 0u) ||
-                                (g_st.forced_step_enable != 0u) || (g_st.freeform_enable != 0u) ||
-                                (g_st.flat_ground_open_jump_f != 0u) || (!have_end && g_st.has_locked_target == 0u);
+    // v6.00 / v6.18 (Pass 96L): Keep smooth running Stride (kind=0 -> 0x0A4C8C0E/0F) for targeted moving jumps,
+    // crate climbs (dz <= +1.50m), and medium gaps (horiz <= 4.00m); use TWO_FOOT (kind=1 -> 0x0112B589/AC) for
+    // standing/slow takeoffs, perched low-speed hops, steep drops (dz < -1.10m), tall climbs (dz > +1.50m),
+    // big chasm leaps (horiz > 4.00m), AND untargeted flat-ground manual jumps (flat_ground_open_jump_f != 0)!
+    const bool is_flat_manual_open = (g_st.flat_ground_open_jump_f != 0u) ||
+                                     (!have_end && g_st.has_locked_target == 0u &&
+                                      (g_st.manual_jump_pulse_ticks > 0u || g_st.a_press_jump_f != 0u ||
+                                       g_st.freeform_enable != 0u));
     const bool is_high_to_low_drop = have_start && have_end && (dz < -1.10f);
     const bool is_big_gap_or_climb = have_start && have_end && (horiz > 4.00f || dz > 1.50f);
     const bool is_moving_freerun = (g_st.stick_pushed_f != 0u) && (hspd >= 1.20f);
     const bool is_standing_or_slow_perch = !is_moving_freerun || (g_st.on_nso_f != 0u && hspd < 2.20f);
-    const bool want_two_foot = is_standing_or_slow_perch || is_high_to_low_drop || is_big_gap_or_climb;
+    const bool want_two_foot = is_standing_or_slow_perch || is_high_to_low_drop ||
+                               is_big_gap_or_climb || is_flat_manual_open;
 
     const uint32_t chosen = want_two_foot ? 1u : 0u;
     if (g_cfg.log_actions != 0 && chosen != cur_kind) {
-        LogLine("[TAKEOFF_SEL] kind=%u->%u (%s) h=%.2fm dz=%+.2fm spd=%.2f man=%u drop=%u ttype=0x%X",
+        LogLine("[TAKEOFF_SEL] kind=%u->%u (%s) h=%.2fm dz=%+.2fm spd=%.2f flat=%u drop=%u ttype=0x%X",
                 cur_kind, chosen, chosen ? "TWO_FOOT" : "STRIDE",
                 static_cast<double>(horiz), static_cast<double>(dz), static_cast<double>(hspd),
-                is_manual_jump ? 1u : 0u, is_high_to_low_drop ? 1u : 0u, target_type);
+                is_flat_manual_open ? 1u : 0u, is_high_to_low_drop ? 1u : 0u, target_type);
     }
     return chosen;
 }
@@ -2545,7 +2810,8 @@ static void ClearShuffleRunOutState(uint32_t action_comp, bool arm_blend_grace) 
         g_st.shuffle_bypass_blend_ticks = 6u;
     }
     if (action_comp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
-        g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 && g_st.vault_wide_rate_active == 0 &&
+        g_st.wallrun_boost_active == 0 && g_st.wall_settle_rate_active == 0 &&
+        g_st.roll_rate_active == 0 && g_st.vault_wide_rate_active == 0 &&
         g_st.crouch_on == 0) {
         SafeSetLayerPlayRate(action_comp, 1.0f);
     }
@@ -2683,6 +2949,7 @@ extern "C" uint32_t __cdecl RouteSubmittedAliasHelper(
     }
 
     const uint32_t rva = (g_base != 0 && ret_addr >= g_base) ? static_cast<uint32_t>(ret_addr - g_base) : ret_addr;
+    const uint32_t prev_alias = g_st.last_alias;
     g_st.last_alias = in_alias;
 
     if (IsNonGroundAlias(in_alias)) {
@@ -2883,6 +3150,7 @@ extern "C" uint32_t __cdecl RouteSubmittedAliasHelper(
             }
         };
         if (g_st.arc_flip_host_alias != 0u && g_st.arc_is_vault_f == 0u &&
+            g_st.arc_lof_handoff_done_f == 0u && g_st.arc_is_lof_flip_f == 0u &&
             in_alias != g_st.arc_flip_host_alias && IsFlipFeetLandingAlias(in_alias) &&
             g_st.on_hang_f == 0u && g_st.on_nso_f == 0u && g_st.on_vault_f == 0u &&
             g_st.on_hide_f == 0u && g_st.combat_ticks == 0u &&
@@ -2897,7 +3165,7 @@ extern "C" uint32_t __cdecl RouteSubmittedAliasHelper(
                 cur_t = g_st.flip_clip_start_t + g_st.arc_wall_elapsed * g_st.flip_clip_rate;
             }
             const float flip_pct = (raw_d > 0.05f) ? (cur_t / raw_d) : 1.0f;
-            if (flip_pct >= 0.20f && flip_pct < 0.85f) {
+            if (flip_pct >= 0.20f && flip_pct < 0.68f) {
                 g_st.flip_unfinished_roll_ticks = 14u;
                 if (g_cfg.log_actions != 0) {
                     LogLine("[FLIP_MINI_ROLL_ARM] host=0x%08X land=0x%08X pct=%.0f%% (t=%.2f/%.2fs)",
@@ -2965,22 +3233,14 @@ extern "C" uint32_t __cdecl RouteSubmittedAliasHelper(
                 g_st.vault_crouch_shuffle_style = 0u;
                 return src_alias;
             }
-            // v6.13 (Pass 95C-3): Retire the 533ms 0x0D9971F9 full-stop deadstop & 578ms LT 0x0D9971FB lock!
-            // HumanGround Substate 0x19 (+0x5C0F16) waits for the mount clip to finish before entering MoveCycle
-            // (0x05923BDB) — never return looping 0x05923BDB directly here. Instead:
-            //   - Moving RT/LT: one-shot 0x6D200162/63 weighted by gait slot + seek (0.14s RT -> 126ms @ 6.86 m/s;
-            //     0.18s LT -> 153ms @ 3.97 m/s, AutoBlend ON) straight into live MoveCycle at full speed!
-            //   - Stationary / Roam Walk: short ALIAS_GROUND_IDLE (0x00000057, 200ms) seeked to 0.16s (40ms moving)
-            //     or 0.10s (100ms idle) with AutoBlend ON straight into live MoveCycle / Idle!
+            // v6.17 (Pass 96A): Unify BOTH running & standstill vault mounts onto smooth upright ALIAS_GROUND_IDLE
+            // (0x00000057, 200ms, AutoBlend=ON, flags=0) — matching Roll->Running & Vault->Standstill!
+            // Previously stick=1 in LT/RT diverted to 0x6D200162/63 seeked to 0.14s/0.18s (jumping straight into a
+            // 7.06 m/s crouched landing-burst!). Upright 0x00000057 @ 0.15s (~50ms / 3f) cross-fades cleanly into
+            // live MoveCycle (0x05923BDB) with zero crouch dip, zero speed snap, and zero deadstop!
             const bool is_moving = (g_st.stick_pushed_f != 0u);
-            const bool use_runout = is_moving && (g_st.target_rank_mode != 0u || g_st.active_layer == LAYER_CHASE);
             uint32_t sub_ret = 0u;
-            if (use_runout) {
-                const bool want_r = (g_st.vault_mirror_f != 0u);
-                const uint32_t out_alias = want_r ? 0x6D200163u : 0x6D200162u;
-                const float seek_sec = (g_st.target_rank_mode == 2u || g_st.active_layer == LAYER_CHASE) ? 0.14f : 0.18f;
-                sub_ret = SubmitWeightedSoftRunout(out_alias, seek_sec);
-            } else {
+            {
                 const uint32_t out_alias = ALIAS_GROUND_IDLE;
                 FnFindActionForTest ff = ResolveFindActionFn();
                 void* out_act = (ff != nullptr) ? SafeFindAction(ecx_comp, out_alias, ff) : reinterpret_cast<void*>(1);
@@ -2993,7 +3253,7 @@ extern "C" uint32_t __cdecl RouteSubmittedAliasHelper(
                         const int ch_mask = (g_base != 0) ? static_cast<int>(*reinterpret_cast<const uint16_t*>(g_base + 0x1F31D80u)) : 0xFFFF;
                         fn_sub(comp_ptr, nullptr, out_alias, 0, 0, ch_mask);
                         if (EnsureActionCompReadyOrEvict(ecx_comp)) {
-                            SafeSetCurrentTime(ecx_comp, is_moving ? 0.16f : 0.10f);
+                            SafeSetCurrentTime(ecx_comp, is_moving ? 0.15f : 0.10f);
                         }
                         g_st.skip_submit = 1;
                     }
@@ -3205,10 +3465,9 @@ extern "C" uint32_t __cdecl RouteSubmittedAliasHelper(
         }
     }
 
-    // Snapshot active flip & RT air-blend mirror lock BEFORE ResetPlayerFlipPlayRateAndArcState clears arc fields!
+    // Snapshot active flip state BEFORE ResetPlayerFlipPlayRateAndArcState clears arc fields!
     const bool was_flip_air = (g_st.arc_flip_host_alias != 0 && g_st.arc_is_vault_f == 0u) ||
                               (g_st.trick_used_this_air != 0 && IsFlipTrick(g_st.v4_selected_trick));
-    const bool had_air_blend_mirror = (g_st.rt_vault_air_blend_alias != 0u);
 
     // Reset Arc PlayRate & Capsule whenever a non-overlay non-host alias takes over
     // (preserve live_arc_active while still playing live_arc_s1_alias / live_arc_s2_alias!)
@@ -3238,11 +3497,19 @@ extern "C" uint32_t __cdecl RouteSubmittedAliasHelper(
     // so the ground A press that started the wall-run never double-fires, while a fresh mid-wall-run A press/tap
     // survives across 0x01004122 / 0x00000045 -> instant WallRunEject (+0x162D613) without waiting for a grab!
     if (IsWallRunUpAlias(in_alias)) {
-        if (in_alias == 0x00000044u) {
+        // v6.19 (Pass 96M): Flush carried ground A press/tap/hold on ANY fresh entry into HumanWallRun
+        // (0x00000044, 0x01004122, 0x0100759B, 0x0564BB1D, 0x3BD05B01, etc.), while preserving mid-wall-run
+        // transitions (0x00000044 -> 0x01004122 -> 0x00000045) so fresh mid-wall-run A taps survive!
+        const bool entering_wallrun_fresh =
+            (in_alias == 0x00000044u) ||
+            (!IsWallRunUpAlias(prev_alias) && prev_alias != 0x0121847Au);
+        if (entering_wallrun_fresh) {
             g_st.manual_jump_pulse_ticks = 0;
             g_st.a_press_jump_f = 0;
-            g_st.a_hold_consumed = 1;  // Releasing the ground A tap that started HumanWallRun MUST NOT rebound!
+            g_st.a_hold_consumed = 1;  // Carried ground A press/hold that started HumanWallRun MUST NOT 180-rebound!
             g_st.wall_entry_grab_ticks = 0;
+            g_st.wall_entry_active_f = 0;
+            g_st.a_jump_buffer_ticks = 0;
         }
         const bool flip_armed_now = (g_st.trick_intent_ticks > 0 && IsFlipTrick(g_st.v4_selected_trick));
         if (!flip_armed_now && g_st.target_rank_mode == 2 && g_st.v4_vanilla_target_f == 0 &&
@@ -3253,9 +3520,19 @@ extern "C" uint32_t __cdecl RouteSubmittedAliasHelper(
     } else if (!IsPartialBodyOverlayAlias(in_alias) && (g_st.wallrun_boost_active != 0 || g_st.wallrun_rate_pending != 0)) {
         g_st.wallrun_boost_active = 0;
         g_st.wallrun_rate_pending = 0;
-        if (g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 && g_st.roll_rate_active == 0 && g_st.vault_wide_rate_active == 0) {
+        if (g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
+            g_st.wall_settle_rate_active == 0 && g_st.roll_rate_active == 0 && g_st.vault_wide_rate_active == 0) {
             SafeSetLayerPlayRate(ecx_comp, 1.0f);
         }
+    }
+
+    // v6.23/v6.24 (Pass 96Q/96R): Immediately restore 1.00x the instant an accelerated pull-up/crest or
+    // 0x011FFC1A/B wall-eject windup exits into ground / idle / launch arc / climb / any non-boosted alias!
+    const bool is_wall_rate_in = (in_alias == 0x3BD06488u || in_alias == 0x0106CFC5u ||
+                                  in_alias == 0x0564BB1Eu || in_alias == 0x06E8BD80u ||
+                                  in_alias == 0x011FFC1Au || in_alias == 0x011FFC1Bu);
+    if (!IsPartialBodyOverlayAlias(in_alias) && g_st.wall_settle_rate_active != 0u && !is_wall_rate_in) {
+        RestoreWallSettlePlayRate(ecx_comp);
     }
 
     // v5.88 (Pass 74): HumanPilotis (post/chimney perch 0x39193BBF / 0x388E97DA / 0xB097D2D8) is a separate
@@ -3320,13 +3597,19 @@ extern "C" uint32_t __cdecl RouteSubmittedAliasHelper(
             }
             const bool is_kong_vault_down = (g_st.vault_context_clip == 2u && style == 1u);
             const bool is_kong_ctx = (g_st.vault_context_clip == 1u) || is_kong_vault_down;
-            // v6.13 (Pass 95C-3): When [VAULT_AIR_BLEND] already blended Stage-2 into a specific L/R mirror side,
-            // preserve that exact mirror side into VAULT_TR_ANIM -> VAULT_ANIM -> Exit (zero mid-vault side flip!).
-            const bool keep_air_blend_mirror = (vault_tr_in && latch_ok && had_air_blend_mirror && !is_kong_ctx);
-            if ((!latch_ok || (vault_tr_in && g_st.vault_direct_valid_f == 0u)) && !keep_air_blend_mirror) {
-                g_st.vault_mirror_f = (!is_kong_ctx)
-                    ? ResolveVaultMirrorSide(style, g_st.player_rotation.x, g_st.player_rotation.y, in_alias)
-                    : 0u;
+            // v6.17 (Pass 96A): Single-owner L/R mirror lock across Entry -> Over -> Exit!
+            // VAULT_DIRECT_ENTER, VAULT_DIVE_ARC, and VAULT_AIR_BLEND set vault_mirror_locked_f=1 (surviving
+            // VAULT_AIR_ARRIVE's ResetPlayerFlipPlayRateAndArcState!). Only resolve mirror side when no Entry
+            // clip has locked it yet (or latch expired >240t) — zero mid-vault L<->R snaps!
+            if (!latch_ok) {
+                g_st.vault_mirror_locked_f = 0u;
+            }
+            if (is_kong_ctx) {
+                g_st.vault_mirror_f = 0u;
+                g_st.vault_mirror_locked_f = 0u;
+            } else if (g_st.vault_mirror_locked_f == 0u) {
+                g_st.vault_mirror_f = ResolveVaultMirrorSide(style, g_st.player_rotation.x, g_st.player_rotation.y, in_alias);
+                g_st.vault_mirror_locked_f = (style == 2u || style == 3u) ? 1u : 0u;
             }
             uint32_t over_alias = GetVaultOverAlias(style, false);
             float base_over_dur = GetVaultOverDurSec(style);
@@ -3445,7 +3728,8 @@ extern "C" uint32_t __cdecl RouteSubmittedAliasHelper(
     if (is_vault_hang_bridge || is_vault_exit_bridge) {
         if (g_st.vault_wide_rate_active != 0u) {
             if (ecx_comp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
-                g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
+                g_st.wallrun_boost_active == 0 && g_st.wall_settle_rate_active == 0 &&
+                g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
                 SafeSetLayerPlayRate(ecx_comp, 1.0f);
             }
             g_st.vault_wide_rate_active = 0u;

@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// ACR_APS.asi (AC: Advanced Puppeteering System) - 5-Layer Controller Router
+// ACR_Erudito.asi (Project Erudito) - 5-Layer Controller Router
 // Ticket: T-056-parkour
 // Layers:
 //   Global R3        : R3 Tap = Target Lock/Unlock, R3 Hold = Reset Camera EVERYWHERE (Combat, Roam, Freerun, Chase; LT/RT never leak Target Lock!)
@@ -388,6 +388,21 @@ static void WriteLatchedWallFlickStick(float* stick_xy) {
     stick_xy[1] = g_st.wall_flick_sy;
 }
 
+static bool WriteWorldDirToCameraStick(float wx, float wy, float* stick_xy) {
+    if (!stick_xy) return false;
+    const float wlen = std::sqrt(wx * wx + wy * wy);
+    const float cf_len = std::sqrt(g_st.cam_forward.x * g_st.cam_forward.x +
+                                   g_st.cam_forward.y * g_st.cam_forward.y);
+    if (wlen <= 1e-4f || cf_len <= 1e-4f) return false;
+    const float uwx = wx / wlen;
+    const float uwy = wy / wlen;
+    const float cfx = g_st.cam_forward.x / cf_len;
+    const float cfy = g_st.cam_forward.y / cf_len;
+    stick_xy[0] = uwx * cfy - uwy * cfx;
+    stick_xy[1] = uwx * cfx + uwy * cfy;
+    return true;
+}
+
 static float ComputeWallCamDot() {
     const float cf_len = std::sqrt(g_st.cam_forward.x * g_st.cam_forward.x +
                                    g_st.cam_forward.y * g_st.cam_forward.y);
@@ -430,9 +445,11 @@ static void ResetWallPulseState(bool ready) {
 
 // v5.62 ([A-03]): Single-owner reset for all wall-hang flick/eject/defer state across exit & layer transitions.
 static void ResetWallHangEjectState(bool pulse_ready = false) {
+    RestoreWallSettlePlayRate(g_st.pPlayerActionComp);
     g_st.wall_hang_ticks = 0;
     g_st.wall_catch_stick_guard = 0;
     g_st.wall_flick_eject_ticks = 0;
+    g_st.wall_flick_settle_hold_ticks = 0;
     g_st.wall_flick_mod_mask = 0;
     g_st.wall_flick_sx = 0.0f;
     g_st.wall_flick_sy = 0.0f;
@@ -539,6 +556,30 @@ static WallReleaseFlickEval EvaluateWallFlickRelease(float raw_sx, float raw_sy,
         g_st.wall_pulse_peak_into_dot = out.cur_into_dot;
         g_st.wall_pulse_peak_rel_deg = out.cur_rel_deg;
         g_st.wall_pulse_peak_cam_dot = out.cur_cam_dot;
+    }
+    // v6.24 (Pass 96R): Fast snap-back crossing — fire sharp flicks (<= 8t) as soon as stick snaps back
+    // past 0.50 (>= 0.22 below peak) instead of waiting 4-6 extra frames to settle below 0.25!
+    // ResetWallPulseState(false) keeps wall_pulse_ready=0 until rest so the spring tail never double-fires;
+    // held climb sticks stay near rim and NEVER trip fast_snapback.
+    const bool fast_snapback =
+        (g_st.wall_pulse_peak_mag >= peak_min) &&
+        (g_st.wall_pulse_ticks >= 2u && g_st.wall_pulse_ticks <= 8u) &&
+        (raw_mag <= 0.50f) &&
+        (raw_mag <= g_st.wall_pulse_peak_mag - 0.22f);
+    if (fast_snapback) {
+        out.peak_mag = g_st.wall_pulse_peak_mag;
+        out.peak_sx = g_st.wall_pulse_peak_sx;
+        out.peak_sy = g_st.wall_pulse_peak_sy;
+        out.peak_into_dot = g_st.wall_pulse_peak_into_dot;
+        out.peak_rel_deg = g_st.wall_pulse_peak_rel_deg;
+        out.peak_cam_dot = g_st.wall_pulse_peak_cam_dot;
+        out.pulse_ticks = g_st.wall_pulse_ticks;
+        out.dir_ok = IsWallEjectDirAllowed(out.peak_into_dot);
+        if (out.dir_ok) {
+            out.triggered = true;
+        }
+        ResetWallPulseState(false);
+        return out;
     }
     if (g_st.wall_pulse_ticks > max_ticks) {
         if (g_cfg.log_actions != 0 && g_st.wall_pulse_peak_mag >= 0.50f) {
@@ -868,6 +909,7 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             (g_st.combat_ticks > 0 && !vault_in_flight) || vault_latch_age > 240u ||
             ((g_st.on_ground_f != 0 || g_st.on_nso_f != 0 || g_st.on_hang_f != 0) && !vault_in_flight)) {
             g_st.vault_entry_anim_var = 0u;
+            g_st.vault_mirror_locked_f = 0u;
         }
     }
     if (g_st.vault_anim_hold_ticks > 0) {
@@ -943,8 +985,9 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
         if (g_st.prev_on_air_f != 0 || g_st.live_arc_launch_grace_ticks == 0) {
             if (g_st.live_arc_rate_active != 0) {
                 if (g_st.pPlayerActionComp != 0u && g_st.flip_playrate_active == 0 &&
-                    g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 &&
-                    g_st.vault_wide_rate_active == 0 && g_st.crouch_on == 0) {
+                    g_st.wallrun_boost_active == 0 && g_st.wall_settle_rate_active == 0 &&
+                    g_st.roll_rate_active == 0 && g_st.vault_wide_rate_active == 0 &&
+                    g_st.crouch_on == 0) {
                     SafeSetLayerPlayRate(g_st.pPlayerActionComp, 1.0f);
                 }
                 g_st.live_arc_rate_active = 0;
@@ -1020,7 +1063,8 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             (g_st.on_ground_f != 0 && g_st.on_air_f == 0 && IsPlayerResetToGroundAlias(g_st.last_alias))) {
             g_st.wallrun_boost_active = 0;
             g_st.wallrun_rate_age = 0;
-            if (g_st.pPlayerActionComp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 && g_st.roll_rate_active == 0) {
+            if (g_st.pPlayerActionComp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
+                g_st.wall_settle_rate_active == 0 && g_st.roll_rate_active == 0) {
                 SafeSetLayerPlayRate(g_st.pPlayerActionComp, 1.0f);
             }
         }
@@ -1028,7 +1072,8 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
     if (g_st.gait_rate_active != 0 &&
         g_st.active_layer == LAYER_COMBAT &&
         g_st.pPlayerActionComp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
-        g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 && g_st.vault_wide_rate_active == 0 && g_st.crouch_on == 0) {
+        g_st.wallrun_boost_active == 0 && g_st.wall_settle_rate_active == 0 &&
+        g_st.roll_rate_active == 0 && g_st.vault_wide_rate_active == 0 && g_st.crouch_on == 0) {
         SafeSetLayerPlayRate(g_st.pPlayerActionComp, 1.0f);
         g_st.gait_rate_val = 1.0f;
         g_st.gait_rate_active = 0;
@@ -1272,16 +1317,29 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
     g_st.diagonal_eject_enable = 0;
     g_st.lt_single_step_climb_f = 0;
     if (g_st.wall_flick_eject_ticks > 0) {
-        const bool wall_eject_winding_decay =
+        const bool on_wall_for_decay =
             (g_st.on_hang_wall_f != 0 || g_st.player_wall_hang_latch != 0) &&
-            g_st.on_air_f == 0 &&
+            g_st.on_air_f == 0;
+        const bool wall_eject_winding_decay =
+            on_wall_for_decay &&
             (g_st.last_alias == 0x011FFC1Au || g_st.last_alias == 0x011FFC1Bu);
+        const bool wall_settle_hold_decay =
+            on_wall_for_decay &&
+            IsWallHangUninterruptibleSettleAlias(g_st.last_alias) &&
+            g_st.wall_flick_settle_hold_ticks < 66u;
         if (wall_eject_winding_decay) {
             // v6.14 (Pass 95C-4): Never let the latched flick expire mid-200ms 0x011FFC1A/B windup before 0x01157C6B reads launch dir!
             if (g_st.wall_flick_eject_ticks < 6u) g_st.wall_flick_eject_ticks = 6u;
+        } else if (wall_settle_hold_decay) {
+            // v6.16 (Pass 96B): Hold latched flick alive at >=12t (200ms) across uninterruptible wall-catch / 0x3BD06488
+            // settle (max 66t = 1.1s) so Gate #3 fires on Frame 0 the instant 0x0106F2E8 opens (still cancelled by wall-climb!).
+            ++g_st.wall_flick_settle_hold_ticks;
+            if (g_st.wall_flick_eject_ticks > 12u) --g_st.wall_flick_eject_ticks;
+            else if (g_st.wall_flick_eject_ticks < 12u) g_st.wall_flick_eject_ticks = 12u;
         } else {
             --g_st.wall_flick_eject_ticks;
             if (g_st.wall_flick_eject_ticks == 0) {
+                g_st.wall_flick_settle_hold_ticks = 0;
                 g_st.wall_flick_sx = 0.0f;
                 g_st.wall_flick_sy = 0.0f;
                 g_st.wall_flick_wx = 0.0f;
@@ -1289,6 +1347,8 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
                 g_st.wall_flick_world_valid = 0;
             }
         }
+    } else {
+        g_st.wall_flick_settle_hold_ticks = 0;
     }
     if (g_st.cal_sample_cooldown > 0) --g_st.cal_sample_cooldown;
     g_st.wall_eject_armed_f = 0;
@@ -1901,6 +1961,7 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
         const bool can_write_gait_rate =
             (g_st.pPlayerActionComp != 0u) && (g_st.flip_playrate_active == 0) &&
             (g_st.live_arc_rate_active == 0) && (g_st.wallrun_boost_active == 0) &&
+            (g_st.wall_settle_rate_active == 0) &&
             (g_st.roll_rate_active == 0) && (g_st.roll_rate_pending == 0) &&
             (g_st.vault_wide_rate_active == 0) && (g_st.crouch_on == 0);
         auto SyncGaitPlayRate = [&](float want_r) {
@@ -1949,7 +2010,9 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             if (IsGroundTurnPivotAlias(g_st.last_alias)) {
                 // v5.90 (Pass 76): Crisp 1.28x playback on 90/180 WaitTurn & RunTurn180 pivots (never slowed to 0.96x by Sprint!)
                 want_rate = 1.28f;
-            } else if (g_st.active_layer == LAYER_PARKOUR) {
+            } else if (g_st.active_layer == LAYER_PARKOUR && g_st.human_in_movecycle_f != 0u) {
+                // v6.17 (Pass 96H): Apply Jog/Sprint playrate ONLY inside active MoveCycle locomotion (never toggle
+                // 1.00<->1.05 on landings 0x6D200162/63, stops 0x00000035, or climb handoffs -> eliminates gait jitter!).
                 want_rate = rt_held ? g_cfg.sprint_play_rate : g_cfg.jog_play_rate;
             }
             if (g_st.human_in_movecycle_f != 0u && !rt_held && !IsGroundTurnPivotAlias(g_st.last_alias) &&
@@ -2050,6 +2113,7 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
         g_st.bar_roam_jump_latch = 0;
         g_st.prev_in_free_hang = 0;
         g_st.prev_wall_hang_f = 0;
+        g_st.prev_on_wall_run_f = 0;
         ResetWallHangEjectState(false);
         g_st.prev_wall_eject_armed_f = 0;
         g_st.trick_btn_carried_in = 0;
@@ -2556,6 +2620,7 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             g_st.self_swing_enable = 0;
         }
         g_st.prev_wall_hang_f = 0;
+        g_st.prev_on_wall_run_f = 0;
         ResetWallHangEjectState(false);
         g_st.prev_wall_eject_armed_f = 0;
         g_st.trick_btn_carried_in = 0;
@@ -2803,6 +2868,7 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
         g_st.rb_b_down_ticks = 0;
         g_st.rb_y_down_ticks = 0;
         g_st.prev_wall_hang_f = 0;
+        g_st.prev_on_wall_run_f = 0;
         ResetWallHangEjectState(false);
         g_st.prev_wall_eject_armed_f = 0;
         g_st.trick_btn_carried_in = 0;
@@ -2962,6 +3028,11 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
         esi[0x1B] = 0;
         g_st.bind_capture[PAD_X] = 0;
 
+        // v6.17 (Pass 96F): Fallback restore if still hanging on bar/overhang (guarantees zero stale matrix twist!)
+        if (g_st.swing_mat_temp_rotated_f != 0u && g_st.on_air_f == 0u && g_st.last_alias != 0x0292655Bu) {
+            RestoreSwingTempEntityMatrix();
+        }
+
         // Fresh bar catch clears stale launch latches & snapshots already-held buttons + carried-in stick!
         g_st.roam_bar_vault_latch = 0;
         if (g_st.prev_in_free_hang == 0) {
@@ -2972,18 +3043,9 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             g_st.swing_horse_flip_perch_latch = 0;
             g_st.swing_freeform_latch = 0;
             ResetBarSwingTrackers();
-            // v6.14 (Pass 95C-4): Snapshot bar/lip anchor forward once on free-hang entry so shoulder-clamped
-            // swing ejects never compound on top of a mid-swing entity yaw mutation!
-            const float pr2_anc = g_st.player_rotation.x * g_st.player_rotation.x +
-                                  g_st.player_rotation.y * g_st.player_rotation.y;
-            if (pr2_anc > 1e-6f && std::isfinite(pr2_anc)) {
-                const float inv_anc = 1.0f / std::sqrt(pr2_anc);
-                g_st.swing_anchor_fx = g_st.player_rotation.x * inv_anc;
-                g_st.swing_anchor_fy = g_st.player_rotation.y * inv_anc;
-                g_st.swing_anchor_valid = 1u;
-            } else {
-                g_st.swing_anchor_valid = 0u;
-            }
+            g_st.swing_launch_dir_x = 0.0f;
+            g_st.swing_launch_dir_y = 0.0f;
+            g_st.swing_launch_dir_valid = 0u;
             // v4.18 / v6.14 (Pass 95C-4): Require Left Stick neutral before swinging when entering overhang free-hang
             // directly from wall-climb/wall-hang/wall-run (clean pull-up passthrough!), while keeping mid-air bar/pole
             // catches (prev_on_air_f != 0) armed immediately when SwingRequireStickRelease=0!
@@ -3001,17 +3063,6 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             if (lb_now && g_st.lb_prev_down != 0) carried |= bar_btn_bit(BAR_BTN_LB);
             if (rb_now && g_st.rb_prev_down != 0) carried |= bar_btn_bit(BAR_BTN_RB);
             g_st.bar_btn_carried_in = carried;
-        } else if (g_st.swing_launch_latch == 0 && g_st.swing_diag_f == 0 &&
-                   (g_st.last_alias == 0x01A2490Bu || g_st.last_alias == 0x012719F1u)) {
-            // Keep anchor synced while settling through overhang turn (0x01A2490B) or calm hang (0x012719F1)
-            const float pr2_anc = g_st.player_rotation.x * g_st.player_rotation.x +
-                                  g_st.player_rotation.y * g_st.player_rotation.y;
-            if (pr2_anc > 1e-6f && std::isfinite(pr2_anc)) {
-                const float inv_anc = 1.0f / std::sqrt(pr2_anc);
-                g_st.swing_anchor_fx = g_st.player_rotation.x * inv_anc;
-                g_st.swing_anchor_fy = g_st.player_rotation.y * inv_anc;
-                g_st.swing_anchor_valid = 1u;
-            }
         }
         // v4.55 Pass A6: Timed mid-air RB tap onto free-hang bar -> buffer Swing-to-Vault cleanly after catch follow-through!
         if (g_st.v4_air_vault_touchdown_f == 2u) {
@@ -3041,8 +3092,10 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             if (launch_vault) {
                 // Pure Design 2: Bar-Swing RB launches a REAL native swing jump + arms air-contact HumanVault (+0x06D3CB0)!
                 g_st.swing_vault_latch = 1;
-                if (g_st.on_vault_f == 0 && g_st.vault_approach_ticks == 0 && g_st.arc_flip_host_alias == 0) {
+                if (g_st.on_vault_f == 0 && g_st.vault_approach_ticks == 0 &&
+                    g_st.arc_flip_host_alias == 0 && g_st.rt_vault_air_blend_alias == 0u) {
                     g_st.vault_entry_anim_var = 0u;
+                    g_st.vault_mirror_locked_f = 0u;
                 }
                 g_st.v4_vault_variant = v_var;
                 g_st.v4_vault_entry_rt = rt_held ? 1u : 0u;
@@ -3139,17 +3192,41 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             const bool is_deliberate_flick = (reason != nullptr && std::strcmp(reason, "flick_360") == 0);
             g_st.allow_open_hang_eject_f = (kind == SWING_JUMP || launch_xf || trick != TRICK_NONE || is_deliberate_flick) ? 1 : 0;
             g_st.swing_nso_enable = (g_cfg.swing_coords != 0) ? 1 : 0;
-            // v5.64/v5.70: Bare stick flicks (kind==SWING_NONE, no button command) use a crisp 18t latch window;
-            // explicit buttons (A/B/X/Y/LB/RB) keep 40t!
-            const bool short_bare_flick = (kind == SWING_NONE) && (trick == TRICK_NONE) && !launch_hf && !launch_vault;
-            g_st.swing_launch_latch = short_bare_flick ? 18 : 40;
+            // v6.16 (Pass 96B): Unified 40-tick (666ms) swing release latch for ALL bar launches including bare flick_360
+            // (trimmed to 6t immediately on detach; eliminates 18t mid-backswing fizzles at live L338/L917/L943/L1461!).
+            g_st.swing_launch_latch = 40;
             g_st.swing_angle_rad = g_st.swing_side_rad;
+            // v6.17 (Pass 96D): Snapshot world-space launch/flick aim so releasing the stick back to neutral
+            // during the 40-tick swing_launch_latch keeps BOTH Anvil's [ebp-0xC0] search AND RankParkourTargetHelper
+            // locked on the exact intended eject direction (instead of snapping back to camera/bar 0 deg!).
+            g_st.swing_launch_dir_valid = 0u;
+            g_st.swing_launch_dir_x = 0.0f;
+            g_st.swing_launch_dir_y = 0.0f;
+            if (stick_pushed) {
+                const float dlen = std::sqrt(g_st.direction_input.x * g_st.direction_input.x +
+                                             g_st.direction_input.y * g_st.direction_input.y);
+                if (dlen > 1e-4f) {
+                    g_st.swing_launch_dir_x = g_st.direction_input.x / dlen;
+                    g_st.swing_launch_dir_y = g_st.direction_input.y / dlen;
+                    g_st.swing_launch_dir_valid = 1u;
+                } else {
+                    float lwx = 0.0f, lwy = 0.0f;
+                    if (ComputeCameraStickToWorld(raw_sx, raw_sy, lwx, lwy)) {
+                        g_st.swing_launch_dir_x = lwx;
+                        g_st.swing_launch_dir_y = lwy;
+                        g_st.swing_launch_dir_valid = 1u;
+                    }
+                }
+            }
             esi[0x24] = 1;
             esi[0x08] = 0;
             esi[0x18] = 1;
             esi[0x1B] = 0;
             if (!stick_pushed) {
-                ComputeWallIntoCameraStick(stick_xy[0], stick_xy[1]);
+                if (g_st.swing_launch_dir_valid == 0u ||
+                    !WriteWorldDirToCameraStick(g_st.swing_launch_dir_x, g_st.swing_launch_dir_y, stick_xy)) {
+                    ComputeWallIntoCameraStick(stick_xy[0], stick_xy[1]);
+                }
                 g_st.stick_pushed_f = 1;
             }
             if (g_cfg.log_actions != 0) {
@@ -3286,7 +3363,10 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             esi[0x18] = 1;
             esi[0x1B] = 0;
             if (!stick_pushed) {
-                ComputeWallIntoCameraStick(stick_xy[0], stick_xy[1]);
+                if (g_st.swing_launch_dir_valid == 0u ||
+                    !WriteWorldDirToCameraStick(g_st.swing_launch_dir_x, g_st.swing_launch_dir_y, stick_xy)) {
+                    ComputeWallIntoCameraStick(stick_xy[0], stick_xy[1]);
+                }
                 g_st.stick_pushed_f = 1;
             }
         } else {
@@ -3531,6 +3611,7 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
         g_st.rb_x_down_ticks = 0; g_st.rb_b_down_ticks = 0; g_st.rb_y_down_ticks = 0;
         g_st.prev_in_free_hang = 1;
         g_st.prev_wall_hang_f = 0;
+        g_st.prev_on_wall_run_f = 0;
         ResetWallHangEjectState(false);
         g_st.prev_wall_eject_armed_f = 0;
         g_st.trick_btn_carried_in = 0;
@@ -3543,9 +3624,10 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
         g_st.swing_launch_latch = 6;
     }
     g_st.prev_in_free_hang = 0;
-    g_st.swing_anchor_valid = 0;
-    g_st.swing_anchor_fx = 0.0f;
-    g_st.swing_anchor_fy = 0.0f;
+    g_st.swing_mat_temp_rotated_f = 0u;  // Detached into air: commit rotated launch WorldMatrix (never un-rotate mid-flight!)
+    g_st.swing_launch_dir_valid = 0u;
+    g_st.swing_launch_dir_x = 0.0f;
+    g_st.swing_launch_dir_y = 0.0f;
     ResetBarSwingTrackers();
     g_st.force_swing_f = 0;
     g_st.self_swing_enable = 0;
@@ -3634,6 +3716,7 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             g_st.wall_hang_ticks = 0;
             g_st.wall_catch_stick_guard = stick_pushed ? 1 : 0;
             g_st.wall_flick_eject_ticks = 0;
+            g_st.wall_flick_settle_hold_ticks = 0;
             g_st.wall_flick_mod_mask = 0;
             g_st.wall_flick_sx = 0.0f;
             g_st.wall_flick_sy = 0.0f;
@@ -3694,6 +3777,7 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             (cur_climb_override ||
              (raw_mag <= rest_max_w && g_st.wall_flick_eject_ticks > 0 && cur_wall_mod_mask != g_st.wall_flick_mod_mask))) {
             g_st.wall_flick_eject_ticks = 0;
+            g_st.wall_flick_settle_hold_ticks = 0;
             g_st.wall_flick_mod_mask = 0;
             g_st.wall_flick_sx = 0.0f;
             g_st.wall_flick_sy = 0.0f;
@@ -3706,6 +3790,7 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
         if (w_rel.triggered && g_st.wall_catch_stick_guard == 0 && g_st.flip_wall_catch_guard_ticks == 0) {
             wall_flick_edge = true;
             g_st.wall_flick_eject_ticks = 24;
+            g_st.wall_flick_settle_hold_ticks = 0;
             g_st.wall_flick_mod_mask = cur_wall_mod_mask;
             g_st.wall_flick_sx = w_rel.peak_sx;
             g_st.wall_flick_sy = w_rel.peak_sy;
@@ -3853,8 +3938,10 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             return;
         }
         const uint8_t air_win = cfg_air_win;
-        if (g_st.on_vault_f == 0 && g_st.vault_approach_ticks == 0 && g_st.arc_flip_host_alias == 0) {
+        if (g_st.on_vault_f == 0 && g_st.vault_approach_ticks == 0 &&
+            g_st.arc_flip_host_alias == 0 && g_st.rt_vault_air_blend_alias == 0u) {
             g_st.vault_entry_anim_var = 0u;
+            g_st.vault_mirror_locked_f = 0u;
         }
         g_st.v4_vault_variant = variant;
         g_st.v4_vault_entry_rt = rt ? 1u : 0u;
@@ -3892,8 +3979,10 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
                 SubmitGroundLocomotionExit(stick_pushed, true, false);
             }
         }
-        if (g_st.on_vault_f == 0 && g_st.vault_approach_ticks == 0 && g_st.arc_flip_host_alias == 0) {
+        if (g_st.on_vault_f == 0 && g_st.vault_approach_ticks == 0 &&
+            g_st.arc_flip_host_alias == 0 && g_st.rt_vault_air_blend_alias == 0u) {
             g_st.vault_entry_anim_var = 0u;
+            g_st.vault_mirror_locked_f = 0u;
         }
         g_st.v4_vault_variant = variant;
         g_st.v4_vault_entry_rt = rt ? 1u : 0u;
@@ -4418,6 +4507,18 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
         //      (LT=lower ledge, RT=higher ledge);
         //      Hold (>= AHoldForceFootTicks, or Tick-1 in mid-air) = Straight to Force-Foot with ZERO Jump & ZERO Wall-Climb!
         //      (When X Freeform is held, Force-Foot is disabled so A fires the Freeform half-step leap immediately on press.)
+        // v6.19 (Pass 96M): Entering wall-run with A already held/tapped early from ground approach MUST NOT
+        // fire a 180-deg back-eject! Flush stale ground A/wall-entry state and consume carried A holds on entry;
+        // only a FRESH A press (a_edge) or fresh stick flick AFTER already wall-running interrupts into WallRunEject!
+        if (on_wall_run_now && g_st.prev_on_wall_run_f == 0u) {
+            g_st.manual_jump_pulse_ticks = 0;
+            g_st.wall_entry_grab_ticks = 0;
+            g_st.wall_entry_active_f = 0;
+            g_st.a_jump_buffer_ticks = 0;
+            if (a_held && !a_edge) {
+                g_st.a_hold_consumed = 1;
+            }
+        }
         const uint16_t a_ff_hold = static_cast<uint16_t>(g_cfg.a_hold_force_foot_ticks > 0 ? g_cfg.a_hold_force_foot_ticks : 12);
         if (a_edge) {
             if (g_st.on_air_f == 0) {
@@ -4525,7 +4626,8 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
                 // targeting (expanded RT Block 1 4.20m multi-cand, Roof-Edge Block 2 9.0m, & NSO), while keeping
                 // block_edge_prime_loop_f=1 so holding A into Force-Foot on open ground never prematurely hops!
                 g_st.a_press_jump_f = 1;
-            } else if (on_wall_run_now && !x_eff_held && !b_eff_held &&
+            } else if (on_wall_run_now && (g_st.prev_on_wall_run_f != 0u || a_edge) &&
+                       !x_eff_held && !b_eff_held &&
                        g_st.b_drop_pulse_ticks == 0 && g_st.a_hold_consumed == 0 &&
                        g_st.a_down_ticks >= 1 && g_st.a_down_ticks < a_ff_hold) {
                 // v6.15 (Pass 95C-5): Fresh Frame-0 A press ANYWHERE during wall-run entry (0x00000044/0x01004122/0x00000045/0x0121847A)
@@ -4605,9 +4707,9 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
             }
         }
 
-        // Opt-in GateWallClimbToATap=1 ground wall-climb window (v5.76: ZERO forced mid-air wall-catch on A tap!)
+        // Opt-in GateWallClimbToATap=1 ground wall-climb window (v5.76/v6.19: ZERO forced mid-air catch or wall-run 180!)
         if (g_st.wall_entry_grab_ticks > 0) {
-            if (hanging_any_now || x_eff_held || g_st.forced_step_enable != 0 ||
+            if (hanging_any_now || on_wall_run_now || x_eff_held || g_st.forced_step_enable != 0 ||
                 g_st.forced_hang_enable != 0 || g_st.b_drop_pulse_ticks > 0 || g_cfg.gate_wall_climb_to_a_tap == 0) {
                 g_st.wall_entry_grab_ticks = 0;
             } else {
@@ -4882,9 +4984,13 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
     // v4.34: Force-Grab ((LT|RT)+B) is strictly target-locking (NO blind untargeted open-air edge leaps!
     // Use (LT|RT)+X Freeform to block targets for open-air jumps -> mid-air B catch on abnormal geometry).
     // v4.47 Haybale Flip Targeting: prioritize ACR's native vt+0x5C 0x0800 World Haystack Scanner when Flip is armed!
+    // v6.18: Only prioritize 0x0800 haystacks over normal parkour targets when LB Flip is armed
+    // AND camera is pitched DOWN toward the haystack (live_cam_band == 0)! Normal parkour & level/upward flips
+    // NEVER get hijacked into a haystack!
     g_st.flip_haybale_priority_f = (g_st.trick_intent_ticks > 0 && g_st.trick_used_this_air == 0 &&
                                     g_st.trick_cooldown_ticks == 0 && IsFlipTrick(g_st.v4_selected_trick) &&
-                                    g_st.freeform_enable == 0 && g_st.v4_vanilla_target_f == 0) ? 1 : 0;
+                                    g_st.freeform_enable == 0 && g_st.v4_vanilla_target_f == 0 &&
+                                    g_st.live_cam_band == CAM_BAND_DOWN) ? 1 : 0;
     // v4.48/v4.49: When AutoJump=0 (default), passive RT Sprint / LT Jog NEVER auto-mounts or auto-jumps;
     // explicit A press/tap/Force-Foot unlocks full LT/RT contextual targeting & edge leaps with ANY stick (>= 0.16).
     // When AutoJump=1, passive RT edge leaps require deliberate stick commitment (>= AutoFreerunEdgeStickMin=0.85).
@@ -4970,7 +5076,12 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
     const ContextProfile ctx_prof = ResolveContextProfile(cur_phys, rt_held ? TRIG_RT : TRIG_LT, ctx_mods);
     g_st.target_rank_mode = ctx_prof.target_rank_mode;
     g_st.lt_single_step_climb_f = ctx_prof.lt_single_step_climb_f;
-    g_st.wall_eject_armed_f = ctx_prof.wall_eject_armed_f;
+    // v6.19 (Pass 96M): Extend Gate #3 (+0x17012BB AssassinTaskWallRun::Update) to wall-runs!
+    // Unarmed wall-runs flush stale 0.300s ground [Human+0x202A] bleed (zero involuntary 180 back-eject
+    // when holding/tapping A early on wall approach!); fresh mid-wall-run A press/flick/flip arms Gate #3!
+    g_st.wall_eject_armed_f = on_wall_run_now
+        ? ((manual_wallrun_eject_now || trick_driving) ? 1u : 0u)
+        : ctx_prof.wall_eject_armed_f;
     // v4.51e/v4.55: Pre-Gate-3 HumanHang climb bypass (#153..#158):
     //   Keep wall_bypass_climb_f=0 on Wall-Hang UP/neutral native vault so vault_from_hang (+0x06893E4/+0x16FF12B)
     //   converts the climb-over directly into Hang-to-Foot Vault instead of slow muscle-up!
@@ -4997,6 +5108,48 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
                 static_cast<unsigned>(g_st.freeform_enable));
     }
 #endif
+
+    // v6.23/v6.24 (Pass 96Q/96R):
+    //   - Wall-catch / intermediate climb-step ejects break Uninterruptible directly at HumanLedge cmd==1
+    //     (+0x0669FBC & +0x0662D00) right after hand contact (35-60ms) with native 0.20s AROLLBROLL blending.
+    //   - Give 0x011FFC1A/B wall-eject windup a crisp 1.25x push-off pace (200ms -> 160ms) so flick -> liftoff snaps!
+    //   - Keep smooth 1.45x tail flow boost on slow roof-crest / pull-up clips under active Parkour stick.
+    const bool wall_eject_windup_boost =
+        on_wall_hang && (g_st.on_air_f == 0) &&
+        (g_st.active_layer == LAYER_PARKOUR) &&
+        (g_st.last_alias == 0x011FFC1Au || g_st.last_alias == 0x011FFC1Bu);
+    const bool pullup_flow_alias = (g_st.last_alias == 0x3BD06488u || g_st.last_alias == 0x0106CFC5u ||
+                                    g_st.last_alias == 0x0564BB1Eu || g_st.last_alias == 0x06E8BD80u);
+    const bool pullup_flow_boost = !wall_eject_windup_boost && (g_st.on_air_f == 0) &&
+                                   pullup_flow_alias && (g_st.active_layer == LAYER_PARKOUR) && stick_pushed;
+    const bool wall_settle_boost_eligible =
+        (g_st.pPlayerActionComp != 0u) &&
+        (wall_eject_windup_boost || pullup_flow_boost) &&
+        (g_st.flip_playrate_active == 0) &&
+        (g_st.live_arc_rate_active == 0) &&
+        (g_st.wallrun_boost_active == 0) &&
+        (g_st.roll_rate_active == 0) &&
+        (g_st.vault_wide_rate_active == 0) &&
+        (g_st.crouch_on == 0);
+    if (wall_settle_boost_eligible) {
+        const float cur_t = SafeGetCurrentTime(g_st.pPlayerActionComp);
+        const float tot_d = SafeGetTotalDuration(g_st.pPlayerActionComp);
+        const bool tail_ready = wall_eject_windup_boost
+            ? true
+            : ((tot_d > 0.05f && tot_d < 3.0f && cur_t >= 0.0f) && ((cur_t / tot_d) >= 0.30f));
+        const float want_rate = wall_eject_windup_boost ? 1.25f : 1.45f;
+        if (tail_ready) {
+            if (g_st.wall_settle_rate_active == 0u || std::fabs(g_st.last_applied_play_rate - want_rate) > 0.05f) {
+                if (SafeSetLayerPlayRate(g_st.pPlayerActionComp, want_rate)) {
+                    g_st.wall_settle_rate_active = 1u;
+                }
+            }
+        } else if (g_st.wall_settle_rate_active != 0u) {
+            RestoreWallSettlePlayRate(g_st.pPlayerActionComp);
+        }
+    } else if (g_st.wall_settle_rate_active != 0u) {
+        RestoreWallSettlePlayRate(g_st.pPlayerActionComp);
+    }
 
     // v5.94 (Pass 80): Retired perched_rotate_lock under LT/RT so perched beams/posts/chimneys IMMEDIATELY
     // stride/hop off when pushing Left Stick under LT or RT (zero settling/getting stuck until tapping A!).
@@ -5242,6 +5395,7 @@ extern "C" void __cdecl UnityRouterTick(uint8_t* esi) {
     g_st.lb_prev_down = lb_now ? 1 : 0;
     g_st.rb_prev_down = rb_now ? 1 : 0;
     g_st.prev_wall_hang_f = on_wall_hang ? 1 : 0;
+    g_st.prev_on_wall_run_f = on_wall_run_now ? 1 : 0;
     g_st.prev_wall_eject_stick = wall_eject_stick ? 1 : 0;
     g_st.prev_wall_eject_armed_f = g_st.wall_eject_armed_f;
     ApplySmoothGroundSteer();

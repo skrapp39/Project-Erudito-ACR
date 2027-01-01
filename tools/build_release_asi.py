@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-build_release_asi.py — Standalone public builder for AC: Advanced Puppeteering System (ACR_APS.asi).
+build_release_asi.py — Standalone public builder for Project Erudito (ACR_Erudito.asi).
 
-Compiles the stripped 32-bit x86 public release ACR_APS.asi (0 exports, 0 COFF symbols,
-0 debug sections, zeroed PE TimeDateStamp) and generates the matching 31-key player ACR_APS.ini.
+Compiles the stripped 32-bit x86 public release ACR_Erudito.asi (0 exports, 0 COFF symbols,
+0 debug sections, zeroed PE TimeDateStamp) and generates the matching 32-key player ACR_Erudito.ini.
 
 Requirements:
   - Python 3.10+
@@ -24,9 +24,9 @@ import subprocess
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
-CPP_SRC = SRC_DIR / "acr_aps.cpp"
+CPP_SRC = SRC_DIR / "acr_erudito.cpp"
 HOOKS_H = SRC_DIR / "v4_hooks.h"
-ASI_VERSION = "v6.16"
+ASI_VERSION = "v6.17"
 
 
 def _rva_to_raw_fn(exe: bytes):
@@ -50,7 +50,7 @@ def _rva_to_raw_fn(exe: bytes):
 
 def verify_hooks_against_exe(src_text: str, acrsp_path: pathlib.Path) -> tuple[int, int]:
     defs = re.findall(r'CHECK_HOOK\(\s*0x([0-9A-Fa-f]+)\s*,\s*"([0-9A-Fa-f\s]+)"\s*\)', src_text)
-    assert len(defs) == 172, f"Expected 172 CHECK_HOOK entries, found {len(defs)}"
+    assert len(defs) == 176, f"Expected 176 CHECK_HOOK entries, found {len(defs)}"
     ro_defs = re.findall(r'VerifySiteBytes\(\s*0x([0-9A-Fa-f]+)\s*,\s*"([0-9A-Fa-f\s]+)"\s*,\s*false\s*\)', src_text)
     assert len(ro_defs) == 29, f"Expected 29 read-only callee checks, found {len(ro_defs)}"
 
@@ -104,9 +104,27 @@ def verify_hooks_against_exe(src_text: str, acrsp_path: pathlib.Path) -> tuple[i
 def write_player_ini(dst: pathlib.Path) -> None:
     lines = [
         "; ============================================================================",
-        f"; ACR_APS.ini -- AC: Advanced Puppeteering System {ASI_VERSION} (Public Release Player Settings)",
+        f"; ACR_Erudito.ini -- Project Erudito {ASI_VERSION} (Public Release Player Settings)",
         "; Press F10 in-game to hot-reload settings without restarting ACR.",
         "; Press F9 in-game for optional 5-second stick push/flick calibration.",
+        ";",
+        "; Controls Quick Reference (Xbox / XInput):",
+        ";   Global          : L3 Hold = Eagle Vision | R3 Tap = Lock-On | R3 Hold = Reset Camera",
+        ";                     Mid-Air B Alone = Breakfall / Hookblade Reach / Zipline Catch (!LT && !RT)",
+        ";   Roam (no LT/RT) : 100% Vanilla + L3 Tap = Crouch Toggle | B Tap/Double-Tap = Grab/Drop",
+        ";                     Roam Hang RB Tap = Vault UP onto ledge/bar (Hold RB = Weapon Wheel)",
+        ";   Combat          : 100% Vanilla Combat",
+        ";   Chase (LT + RT) : Auto-Freerun + L3 Tap = Fast Roll",
+        ";   Parkour (LT|RT) : LT = Jog (Close/Controlled) | RT = Sprint (Far/Athletic)",
+        ";                     A = Contextual Jump (tap) / Force-Foot (hold)",
+        ";                     B = Force-Grab / Dive-to-Hang (hold) | X = Freeform (hold) | L3 Tap = Roll / Breakfall",
+        ";                     Wall-Run: Tap A or Flick Left Stick sideways/away mid-entry to kick off immediately",
+        ";                     Wall-Hang: 360-deg Stick Flick-and-Release to eject in any direction",
+        ";   Flips (LT|RT)+LB: Tap LB = Quick-Flip (Ground/Wall/Bar/Mid-Air) | Hold LB + Tap X/Y/B = Flip 1/2/3",
+        ";   Vault (LT|RT)+RB: Tap RB = Vault (or Hold RB + Tap X/B/Y = Kong/Dash/360) | Mid-Vault RB = Double-Kong",
+        ";                     LT Roof Lip = Vault-Down (auto 180 Hang on big drops) | RT Roof Lip = Jump + Air-Vault",
+        ";                     Mid-Vault Exit: B+RT Grab | B+LT 180 Hang | X Freeform | A Jump-Cut | LB Flip",
+        ";   Bar Swing       : Triggers pump swing | Left Stick / Flick directs release | Y Tap = Horse Flip 180",
         "; ============================================================================",
         "",
         "[General]",
@@ -118,8 +136,8 @@ def write_player_ini(dst: pathlib.Path) -> None:
         "JogScale = 0.92",
         "SprintScale = 1.06",
         "ChaseScale = 1.10",
-        "JogPlayRate = 1.02",
-        "SprintPlayRate = 1.02",
+        "JogPlayRate = 1.03",
+        "SprintPlayRate = 1.05",
         "GroundTurnRateWalk = 16.00",
         "GroundTurnRateJog = 15.50",
         "GroundTurnRateSprint = 15.00",
@@ -145,6 +163,7 @@ def write_player_ini(dst: pathlib.Path) -> None:
         "",
         "[Targeting]",
         "DynamicHeadLookAt = 1",
+        "CamNeutralDeg = -5.0",
         "",
         "[Swing]",
         "SwingRequireStickRelease = 0",
@@ -163,9 +182,9 @@ def sha256_file(path: pathlib.Path) -> str:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Build public release ACR_APS.asi from source")
+    ap = argparse.ArgumentParser(description="Build public release ACR_Erudito.asi from source")
     ap.add_argument("--out", type=pathlib.Path, default=REPO_ROOT / "dist", help="Output directory")
-    ap.add_argument("--acrsp-exe", type=pathlib.Path, default=None, help="Optional ACRSP.exe v1.03 to verify all 172 hook bytes")
+    ap.add_argument("--acrsp-exe", type=pathlib.Path, default=None, help="Optional ACRSP.exe v1.03 to verify all 177 hook bytes")
     args = ap.parse_args()
 
     if args.acrsp_exe is not None:
@@ -174,8 +193,8 @@ def main() -> int:
         print(f"HOOK_BYTES_VERIFY_PASS: sites={n_hooks}/{n_hooks} ro_callees={n_ro}/{n_ro} reloc_overlaps=0")
 
     args.out.mkdir(parents=True, exist_ok=True)
-    out_asi = args.out / "ACR_APS.asi"
-    out_ini = args.out / "ACR_APS.ini"
+    out_asi = args.out / "ACR_Erudito.asi"
+    out_ini = args.out / "ACR_Erudito.ini"
 
     cmd = [
         "i686-w64-mingw32-clang++",

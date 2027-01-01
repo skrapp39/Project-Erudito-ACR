@@ -1,5 +1,5 @@
 // ============================================================================
-// ACR_APS.asi (AC: Advanced Puppeteering System) - ASI Entry Point
+// ACR_Erudito.asi (Project Erudito) - ASI Entry Point
 // Ticket: T-056-parkour
 // Architecture:
 //   - v4_state.h      : IniConfig, RuntimeState, INI parser, logger
@@ -110,7 +110,7 @@ static bool BuildAndInstallAllHooks() {
         return false;
     }
 
-    LogLine("Hooks active v6.16 (Pass 95C-6: Mid-Wall-Run Quick Stick-Flick & Vault Trigger/Feet-Entry Polish): %u/%u sites installed cleanly (cave used=%u/65536 B, max_rel8=%u)",
+    LogLine("Hooks active v6.17 (Pass 96R: Instant Flick Snap-Back + 1.25x Eject Windup + 5.5m Heavy Drop-Grab Gate): %u/%u sites installed cleanly (cave used=%u/65536 B, max_rel8=%u)",
             static_cast<unsigned>(site_count), static_cast<unsigned>(g_patches.size()),
             static_cast<unsigned>(g_asm.pos), static_cast<unsigned>(g_asm.max_rel8));
     return true;
@@ -123,8 +123,8 @@ static DWORD WINAPI InitThread(LPVOID) {
     std::string asi_dir = dll_path;
     const size_t sl1 = asi_dir.find_last_of("\\/");
     asi_dir = (sl1 != std::string::npos) ? asi_dir.substr(0, sl1) : ".";
-    std::snprintf(g_ini_path, MAX_PATH, "%s\\ACR_APS.ini", asi_dir.c_str());
-    std::snprintf(g_log_path, MAX_PATH, "%s\\ACR_APS.log", asi_dir.c_str());
+    std::snprintf(g_ini_path, MAX_PATH, "%s\\ACR_Erudito.ini", asi_dir.c_str());
+    std::snprintf(g_log_path, MAX_PATH, "%s\\ACR_Erudito.log", asi_dir.c_str());
 #ifndef ACR_TESTER_BUILD
     char game_exe[MAX_PATH] = {};
     GetModuleFileNameA(nullptr, game_exe, MAX_PATH);
@@ -132,7 +132,7 @@ static DWORD WINAPI InitThread(LPVOID) {
     std::snprintf(g_seq_path, MAX_PATH, "%s\\ACR_SequenceTrace.csv", asi_dir.c_str());
     std::snprintf(g_anim_path, MAX_PATH, "%s\\ACR_AnimTiming.csv", asi_dir.c_str());
     if (FILE* f = std::fopen(g_log_path, "w")) {
-        std::fprintf(f, "=== ACR_APS.asi v6.16 (AC: Advanced Puppeteering System) Session Start ===\n");
+        std::fprintf(f, "=== ACR_Erudito.asi v6.16 (Project Erudito) Session Start ===\n");
         std::fclose(f);
     }
     std::string game_dir = game_exe;
@@ -141,14 +141,14 @@ static DWORD WINAPI InitThread(LPVOID) {
 #else
 #ifdef ACR_PUBLIC_RELEASE
     if (FILE* f = std::fopen(g_log_path, "w")) {
-        std::fprintf(f, "=== AC: Advanced Puppeteering System (ACR_APS) v6.16 [RELEASE] ===\n");
+        std::fprintf(f, "=== Project Erudito (ACR_Erudito) v6.16 [RELEASE] ===\n");
         std::fclose(f);
     }
 #else
     char build_tag[33] = "BETA";
     DecodeTesterWatermarkTag(build_tag);
     if (FILE* f = std::fopen(g_log_path, "w")) {
-        std::fprintf(f, "=== AC: Advanced Puppeteering System (ACR_APS) v6.16 [%s] ===\n", build_tag);
+        std::fprintf(f, "=== Project Erudito (ACR_Erudito) v6.16 [%s] ===\n", build_tag);
         std::fclose(f);
     }
 #endif
@@ -172,7 +172,7 @@ static DWORD WINAPI InitThread(LPVOID) {
 #ifdef ACR_TESTER_BUILD
         StatusLogLine("Status: Disabled (Enabled=0)");
 #else
-        LogLine("Disabled in ACR_APS.ini (Enabled=0). Staying dormant.");
+        LogLine("Disabled in ACR_Erudito.ini (Enabled=0). Staying dormant.");
 #endif
         return 0;
     }

@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// ACR_APS.asi (AC: Advanced Puppeteering System) - Targeting & Spatial Solver
+// ACR_Erudito.asi (Project Erudito) - Targeting & Spatial Solver
 // Ticket: T-056-parkour
 // Scope: Pad/KBM capture, RT forward+up search origins & wall-run/eject reach,
 //        LT closest-in-path + camera-pitch ranking, Option-B LT/RT Vault filter,
@@ -116,21 +116,22 @@ static CamBand ComputeCamBandForAim(float aim_x, float aim_y,
     return cam_band;
 }
 
-// CT #25 drop_to_hang_2 (+0x0677EC3): clear instant_swingoff_f if stick is neutral or sideways
+// CT #25 drop_to_hang_2 (+0x0677EC3): v6.17 (Pass 96G) full 360-deg 8-way (N/NE/E/SE/S/SW/W/NW) instant swingoff!
+// Retired the old 75..105 deg (E/W) sideways kill-zone; only clears instant_swingoff_f when stick is neutral & unlatched.
 extern "C" void __cdecl CheckInstantSwingoffStickHelper() {
+    if (g_st.swing_launch_latch > 0) return;
     if (std::fabs(g_st.direction_input.x) < 1e-5f && std::fabs(g_st.direction_input.y) < 1e-5f) {
         g_st.instant_swingoff_f = 0;
         return;
     }
-    const float a = std::fabs(g_st.relative_input_f);
-    if (a > 1.31f && a < 1.83f) {
+    if (!std::isfinite(g_st.relative_input_f)) {
         g_st.instant_swingoff_f = 0;
     }
 }
 
-// v5.61: Shared anatomical shoulder clamp (<= min(SwingSideDeg, 80 deg)) used by BOTH
-// ApplyEnhancedDirectionHelper (#37) and RankParkourTargetHelper (CTX_SWING) so the solver search
-// direction and target-cone ranker ALWAYS agree to the exact radian!
+// v5.61 / v6.17 (Pass 96G): Shared swing aim yaw clamp (default SwingSideDeg=180 -> FULL 360-deg 8-way:
+// N, NE, E, SE, S 180-deg back, SW, W, NW!). Transactional Hook H2b/H2 restore prevents any hang-point twist
+// while keeping Entity.WorldMatrix 1:1 aligned on launch (zero sideways float, zero +0x00BB3187 crash!).
 static void ClampSwingAimToShoulder(float fx, float fy, float tx, float ty, float* out_nx, float* out_ny) {
     const float f2 = fx * fx + fy * fy;
     const float t2 = tx * tx + ty * ty;
@@ -155,8 +156,13 @@ static void ClampSwingAimToShoulder(float fx, float fy, float tx, float ty, floa
     const float dot = std::clamp(ufx * utx + ufy * uty, -1.0f, 1.0f);
     float delta = std::atan2(cross, dot);
     float max_yaw = (g_st.swing_angle_rad > 0.05f) ? g_st.swing_angle_rad
-                  : ((g_st.swing_side_rad > 0.05f) ? g_st.swing_side_rad : 1.3089969f);
-    if (max_yaw > 1.3962634f) max_yaw = 1.3962634f;  // Hard anatomical shoulder cap <= 80.0 deg
+                  : ((g_st.swing_side_rad > 0.05f) ? g_st.swing_side_rad : 3.14159265f);
+    if (max_yaw > 3.14159265f) max_yaw = 3.14159265f;  // Full 360-deg 8-way (N/NE/E/SE/S/SW/W/NW) when SwingSideDeg=180!
+    if (max_yaw >= 3.12f) {
+        *out_nx = utx;
+        *out_ny = uty;
+        return;
+    }
     if (delta > max_yaw) delta = max_yaw;
     else if (delta < -max_yaw) delta = -max_yaw;
     const float c = std::cos(delta);
@@ -165,52 +171,151 @@ static void ClampSwingAimToShoulder(float fx, float fy, float tx, float ty, floa
     *out_ny = ufx * s + ufy * c;
 }
 
-// CT #37 Enhanced Direction (+0x01E9098): steer Entity forward & right on swing release (or v4.43 crouch 360-deg steer)
-extern "C" void __cdecl ApplyEnhancedDirectionHelper(uint32_t ent_ecx, float* ent_eax) {
-    if (!ent_eax || ent_ecx == 0u || ent_ecx != g_st.pEntity) return;
-    if (g_st.swing_diag_f == 0) {
-        if (g_st.crouch_steer_active != 0) {
-            const float fx = g_st.crouch_steer_fx;
-            const float fy = g_st.crouch_steer_fy;
-            const float f2 = fx * fx + fy * fy;
-            if (f2 > 1e-6f && std::isfinite(f2)) {
-                const float inv = 1.0f / std::sqrt(f2);
-                const float nx = fx * inv;
-                const float ny = fy * inv;
+// v6.17 (Pass 96D): Single-owner swing aim vector shared identically across:
+//   1) Hook #22 (+0x01E9098 -> +0x16FF341) writing Anvil's [ebp-0xC0] search & open-launch vector WITHOUT
+//      ever mutating Entity's live WorldMatrix (eliminates half-rotation on the hang point!), AND
+//   2) RankParkourTargetHelper (CTX_SWING) target-cone aim (eliminates 98/106 REJ_CONE search-vs-ranker splits!).
+static bool ResolveSwingAim2D(float base_fx, float base_fy, float* out_x, float* out_y) {
+    if (!out_x || !out_y) return false;
+    float wx = 0.0f, wy = 0.0f, wlen = 0.0f;
+    if (g_st.stick_parkour_pushed_f != 0) {
+        wx = g_st.direction_input.x;
+        wy = g_st.direction_input.y;
+        wlen = std::sqrt(wx * wx + wy * wy);
+    }
+    if (wlen <= 1e-4f && g_st.swing_launch_latch > 0 && g_st.swing_launch_dir_valid != 0u) {
+        wx = g_st.swing_launch_dir_x;
+        wy = g_st.swing_launch_dir_y;
+        wlen = std::sqrt(wx * wx + wy * wy);
+    }
+    const float b2 = base_fx * base_fx + base_fy * base_fy;
+    const bool base_ok = (b2 > 1e-6f && std::isfinite(b2));
+    const float ubfx = base_ok ? (base_fx / std::sqrt(b2)) : 0.0f;
+    const float ubfy = base_ok ? (base_fy / std::sqrt(b2)) : 0.0f;
+    if (wlen <= 1e-4f) {
+        const float ch = std::sqrt(g_st.cam_forward.x * g_st.cam_forward.x + g_st.cam_forward.y * g_st.cam_forward.y);
+        if (ch > 1e-4f) {
+            const float cx = g_st.cam_forward.x / ch;
+            const float cy = g_st.cam_forward.y / ch;
+            if (!base_ok || (ubfx * cx + ubfy * cy) >= 0.0f) {
+                wx = cx; wy = cy; wlen = 1.0f;
+            } else {
+                wx = ubfx; wy = ubfy; wlen = 1.0f;
+            }
+        } else if (base_ok) {
+            wx = ubfx; wy = ubfy; wlen = 1.0f;
+        }
+    }
+    if (wlen <= 1e-4f) return false;
+    wx /= wlen;
+    wy /= wlen;
+    if (base_ok) {
+        ClampSwingAimToShoulder(ubfx, ubfy, wx, wy, out_x, out_y);
+    } else {
+        *out_x = wx;
+        *out_y = wy;
+    }
+    return true;
+}
+
+// v6.17 (Pass 96F): Transactional restore called on EVERY stay-on-bar exit (+0x16FF634 H2b / +0x16FF648 H2 -> +0x16FF6A6)
+// and as a hang-frame guard in UnityRouterTick so Entity's WorldMatrix is NEVER left half-rotated on a hang point,
+// while actual targeted & open-air launches keep the rotated WorldMatrix (zero sideways floating, zero +0x00BB3187 crash!).
+extern "C" void __cdecl RestoreSwingTempEntityMatrix() {
+    if (g_st.swing_mat_temp_rotated_f == 0u) return;
+    g_st.swing_mat_temp_rotated_f = 0u;
+    if (g_st.pEntity == 0u) return;
+    if (g_base != 0 && !IsSafeReadablePtr(g_st.pEntity + 0x10u, 32u)) return;
+    float* right_v = reinterpret_cast<float*>(static_cast<uintptr_t>(g_st.pEntity) + 0x10u);
+    float* fwd_v   = reinterpret_cast<float*>(static_cast<uintptr_t>(g_st.pEntity) + 0x20u);
+    right_v[0] = g_st.swing_saved_right.x;
+    right_v[1] = g_st.swing_saved_right.y;
+    right_v[2] = g_st.swing_saved_right.z;
+    right_v[3] = g_st.swing_saved_right.w;
+    fwd_v[0]   = g_st.swing_saved_fwd.x;
+    fwd_v[1]   = g_st.swing_saved_fwd.y;
+    fwd_v[2]   = g_st.swing_saved_fwd.z;
+    fwd_v[3]   = g_st.swing_saved_fwd.w;
+}
+
+// CT #37 Enhanced Direction (+0x01E9098 inside Entity::GetForwardVector(Vec4* out_dir)):
+//   - v6.17 (Pass 96F): Transactional rotate-on-search / restore-on-stay for +0x16FF33C (ret == +0x16FF341)!
+//     Anvil's SolveParkourTarget (+0x16FF46B), open-air release (+0x16FF656), and 0x0292655B 8-slot blendspace
+//     (+0x00BBA720) ALL read Entity's WorldMatrix. We save the true un-twisted Right/Forward, rotate BOTH
+//     Entity WorldMatrix and out_dir ([frame_ebx+8]) to ResolveSwingAim2D(saved_fwd) for search + launch, and
+//     Hook H2b (+0x16FF634) / Hook H2 (+0x16FF648) immediately restore the saved matrix whenever Ezio stays on the bar!
+//     Result: full directional swing ejects with aligned body facing (zero sideways float, zero +0x00BB3187 crash)
+//     AND zero half-rotation or compounding 180 shifts on hang points!
+//   - Grounded crouch 360-deg steer (crouch_steer_active != 0 && on_hang_free_f == 0) remains intact.
+extern "C" int __cdecl ApplyEnhancedDirectionHelper(uint32_t ent_ecx, float* ent_eax, uint32_t frame_ebx = 0u) {
+    if (!ent_eax || ent_ecx == 0u || ent_ecx != g_st.pEntity) return 0;
+
+    // 1) Transactional free-hang swing search & launch alignment (+0x16FF33C -> +0x16FF341 ONLY!)
+    if (g_st.on_hang_free_f != 0u && g_st.force_swing_f != 0u &&
+        g_st.swing_self_flip_f == 0u && g_st.swing_horse_flip_latch == 0u &&
+        (g_st.swing_allow_release_f != 0u || g_st.swing_diag_f != 0u)) {
+        if (g_st.last_alias == 0x01A2490Bu && g_st.swing_launch_latch == 0u) {
+            g_st.swing_diag_f = 0;
+            g_st.swing_diag_ticks = 0;
+            return 0;
+        }
+        if (frame_ebx != 0u && IsSafeReadablePtr(frame_ebx + 4u, 8u)) {
+            const uint32_t ret_addr = *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(frame_ebx) + 4u);
+            const bool from_swing_search = (g_base != 0)
+                ? (ret_addr == static_cast<uint32_t>(g_base + 0x16FF341u))
+                : (ret_addr == 0x16FF341u);
+            const uint32_t out_ptr = *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(frame_ebx) + 8u);
+            if (from_swing_search && out_ptr != 0u && IsSafeReadablePtr(out_ptr, 16u)) {
                 float* right_v = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(ent_eax) + 0x10);
                 float* fwd_v   = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(ent_eax) + 0x20);
-                fwd_v[0] = nx;   fwd_v[1] = ny;    fwd_v[2] = 0.0f; fwd_v[3] = 0.0f;
-                right_v[0] = ny; right_v[1] = -nx; right_v[2] = 0.0f; right_v[3] = 0.0f;
+                if (g_st.swing_mat_temp_rotated_f == 0u) {
+                    g_st.swing_saved_right = {right_v[0], right_v[1], right_v[2], right_v[3]};
+                    g_st.swing_saved_fwd   = {fwd_v[0],   fwd_v[1],   fwd_v[2],   fwd_v[3]};
+                }
+                float base_fx = g_st.swing_saved_fwd.x;
+                float base_fy = g_st.swing_saved_fwd.y;
+                if (!std::isfinite(base_fx) || !std::isfinite(base_fy) ||
+                    (base_fx * base_fx + base_fy * base_fy) <= 1e-6f) {
+                    base_fx = g_st.player_rotation.x;
+                    base_fy = g_st.player_rotation.y;
+                }
+                float nx = 0.0f, ny = 0.0f;
+                if (ResolveSwingAim2D(base_fx, base_fy, &nx, &ny)) {
+                    right_v[0] = ny;  right_v[1] = -nx; right_v[2] = 0.0f; right_v[3] = 0.0f;
+                    fwd_v[0]   = nx;  fwd_v[1]   = ny;  fwd_v[2]   = 0.0f; fwd_v[3]   = 0.0f;
+                    float* out_v = reinterpret_cast<float*>(static_cast<uintptr_t>(out_ptr));
+                    out_v[0] = nx;
+                    out_v[1] = ny;
+                    out_v[2] = 0.0f;
+                    out_v[3] = 0.0f;
+                    g_st.swing_temp_aim_x = nx;
+                    g_st.swing_temp_aim_y = ny;
+                    g_st.swing_mat_temp_rotated_f = 1u;
+                    g_st.swing_diag_f = 0;
+                    g_st.swing_diag_ticks = 0;
+                    return 1;
+                }
             }
         }
-        return;
+        return 0;
     }
-    // v6.14 (Pass 95C-4): Never twist Entity yaw during building-lip overhang settle (0x01A2490B) or calm hang (0x012719F1)!
-    if (g_st.last_alias == 0x01A2490Bu || g_st.last_alias == 0x012719F1u) {
-        g_st.swing_diag_f = 0;
-        g_st.swing_diag_ticks = 0;
-        return;
+
+    // 2) Grounded crouch 360-deg steer (unchanged)
+    if (g_st.on_hang_free_f == 0u && g_st.crouch_steer_active != 0) {
+        const float fx = g_st.crouch_steer_fx;
+        const float fy = g_st.crouch_steer_fy;
+        const float f2 = fx * fx + fy * fy;
+        if (f2 > 1e-6f && std::isfinite(f2)) {
+            const float inv = 1.0f / std::sqrt(f2);
+            const float nx = fx * inv;
+            const float ny = fy * inv;
+            float* right_v = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(ent_eax) + 0x10);
+            float* fwd_v   = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(ent_eax) + 0x20);
+            fwd_v[0] = nx;   fwd_v[1] = ny;    fwd_v[2] = 0.0f; fwd_v[3] = 0.0f;
+            right_v[0] = ny; right_v[1] = -nx; right_v[2] = 0.0f; right_v[3] = 0.0f;
+        }
     }
-    const float dx = g_st.direction_input.x;
-    const float dy = g_st.direction_input.y;
-    const float d2 = dx * dx + dy * dy;
-    if (d2 < 1e-6f) {
-        g_st.swing_diag_f = 0;
-        g_st.swing_diag_ticks = 0;
-        return;
-    }
-    float* right_v = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(ent_eax) + 0x10);
-    float* fwd_v   = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(ent_eax) + 0x20);
-    // v5.60/v5.61/v6.14: Clamp against snapshotted bar/lip anchor forward (when available) so repeated ticks
-    // or overhang retries can NEVER compound rotations past the true shoulder limit!
-    const float base_fx = (g_st.swing_anchor_valid != 0u) ? g_st.swing_anchor_fx : fwd_v[0];
-    const float base_fy = (g_st.swing_anchor_valid != 0u) ? g_st.swing_anchor_fy : fwd_v[1];
-    float nx = 0.0f, ny = 0.0f;
-    ClampSwingAimToShoulder(base_fx, base_fy, dx, dy, &nx, &ny);
-    fwd_v[0] = nx;   fwd_v[1] = ny;    fwd_v[2] = 0.0f; fwd_v[3] = 0.0f;
-    right_v[0] = ny; right_v[1] = -nx; right_v[2] = 0.0f; right_v[3] = 0.0f;
-    g_st.swing_diag_f = 0;
-    g_st.swing_diag_ticks = 0;
+    return 0;
 }
 
 // v4.43: Direct 360-deg smooth yaw steering at Entity::SetWorldMatrix (+0x015FB7F) while crouch-walking
@@ -678,6 +783,7 @@ static int EnterHumanVaultDirectFromGround(uint32_t human_ptr, const uint8_t* ca
     g_st.vault_entry_anim_var = style;
     g_st.vault_entry_anim_tick = g_st.tick_counter;
     g_st.vault_mirror_f = (ctx_clip == 0u) ? ResolveVaultMirrorSide(style, fx, fy, 0u) : 0u;
+    g_st.vault_mirror_locked_f = (ctx_clip == 0u && (style == 2u || style == 3u)) ? 1u : 0u;
     g_st.vault_commit_pulse_f = 1u;
     g_st.vault_from_roof_lip_f = is_roof_lip ? 1u : 0u;
     g_st.vault_direct_valid_f = 1u;
@@ -889,7 +995,8 @@ extern "C" void __cdecl TickVaultPhase0ApproachHelper(uint32_t hv_ecx) {
             }
             if (g_st.vault_wide_rate_active != 0u) {
                 if (g_st.pPlayerActionComp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
-                    g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
+                    g_st.wallrun_boost_active == 0 && g_st.wall_settle_rate_active == 0 &&
+                    g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
                     SafeSetLayerPlayRate(g_st.pPlayerActionComp, 1.0f);
                 }
                 g_st.vault_wide_rate_active = 0u;
@@ -1808,7 +1915,8 @@ extern "C" int __cdecl ShouldEnterVaultToHangNowHelper(uint32_t hv_esi) {
         }
         ResetVaultWideFinishState(g_st.pPlayerActionComp);
         if (g_st.pPlayerActionComp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
-            g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
+            g_st.wallrun_boost_active == 0 && g_st.wall_settle_rate_active == 0 &&
+            g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
             SafeSetLayerPlayRate(g_st.pPlayerActionComp, 1.0f);
         }
 #ifndef ACR_TESTER_BUILD
@@ -1954,6 +2062,7 @@ extern "C" int __cdecl ShouldDeferVaultToFallHelper(uint32_t hv_esi) {
         RestoreVaultWideSurfacePose(human_ptr);
         ResetVaultWideFinishState(g_st.pPlayerActionComp);
         g_st.vault_entry_anim_var = 0u;
+        g_st.vault_mirror_locked_f = 0u;
         g_st.vault_grab_gate_ticks = 0u;
         return 0;
     }
@@ -2068,14 +2177,14 @@ static void ApplyVaultWideMoverPose(uint32_t human_ptr, float fx, float fy, floa
     }
 }
 
-// v5.01 ([A-10]): Single-owner carry progress curve shared across VAULT_WIDE_FEET glide, break_feet, & clean-mount restore.
-// Blending 65% linear + 35% ease-out eliminates both the old 2x Frame-1 velocity lurch AND the pre-mount 0 m/s stall!
+// v5.01 ([A-10]) / v6.17 (Pass 96C): Single-owner carry progress curve shared across VAULT_WIDE_FEET glide & clean-mount restore.
+// Blending 45% linear + 55% ease-out delivers an explosive front-loaded push-off burst with a smooth decelerating touchdown!
 static inline float EvalVaultWideCarryFrac(uint8_t ph, float u) {
     if (u < 0.0f) u = 0.0f;
     if (u > 1.0f) u = 1.0f;
     if (ph == 3u || ph == 4u) return u;
     const float ease_out = 1.0f - (1.0f - u) * (1.0f - u);
-    return 0.65f * u + 0.35f * ease_out;
+    return 0.45f * u + 0.55f * ease_out;
 }
 
 static inline float GetVaultWidePhase2DoneU(uint8_t is_flat_top, uint8_t /*style*/) {
@@ -2143,7 +2252,8 @@ static inline float GetVaultDoubleKongRate(bool is_rt) {
 static int FinishVaultFlatToRun(uint32_t action_comp, const Vec4& pos, uint8_t style, const char* tag) {
     if (g_st.vault_wide_rate_active != 0u) {
         if (action_comp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
-            g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
+            g_st.wallrun_boost_active == 0 && g_st.wall_settle_rate_active == 0 &&
+            g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
             SafeSetLayerPlayRate(action_comp, 1.0f);
         }
         g_st.vault_wide_rate_active = 0u;
@@ -2157,6 +2267,7 @@ static int FinishVaultFlatToRun(uint32_t action_comp, const Vec4& pos, uint8_t s
     g_st.vault_wide_exit_ticks = 0u;
     g_st.vault_wide_finish_phase = 5u;
     g_st.vault_entry_anim_var = 0u;
+    g_st.vault_mirror_locked_f = 0u;
     g_st.vault_crouch_shuffle_handoff_ticks = 16u;
     g_st.vault_crouch_shuffle_style = s;
 #ifndef ACR_TESTER_BUILD
@@ -2277,7 +2388,7 @@ static int FinishDoubleKongToExit(uint32_t human_ptr, uint32_t action_comp, cons
         }
     }
     uint8_t mode_kind = 3u;
-    float target_from_lip = exit_rt ? 0.78f : 0.62f;
+    float target_from_lip = exit_rt ? 1.35f : 0.85f;
     float target_z = end_pos.z - 0.25f;
     if (std::isfinite(floor_d) && floor_d >= -0.85f && floor_d <= max_floor_drop) {
         mode_kind = 2u;  // floor_drop -> walk/run seamlessly
@@ -2387,14 +2498,15 @@ static int StartDoubleKongTouch2(uint32_t human_ptr, uint32_t action_comp, const
     ApplyVaultWideMoverPose(human_ptr, fx, fy, from_pos.x, from_pos.y, from_pos.z);
 
     const int ch_mask = (g_base != 0) ? static_cast<int>(*reinterpret_cast<const uint16_t*>(g_base + 0x1F31D80u)) : 0xFFFF;
-    // v6.14 (Pass 95C-4): Submit with flags=2 (force restart) + explicit t=0.0s reset so Kong -> Double-Kong
-    // (same 0x01B70FA9 alias) plays the full 2nd Kong loop instead of aborting in 4 ticks at stale pct=100%!
-    fn_submit(comp_ptr, nullptr, over_alias, 2, 0, ch_mask);
+    // v6.17 (Pass 96A): Submit with flags=1 (verified ACRSP +0x04D2BB9 `test bl, 1` same-action restart WITH
+    // native AutoBlend=ON at +0x04D3025..3E!) so Kong #1 -> Kong #2 genuinely cross-fades instead of flags=2
+    // (which skipped PlayAction as a no-op and relied on a 0-frame SafeSetCurrentTime(0.0f) pose teleport!).
+    fn_submit(comp_ptr, nullptr, over_alias, 1, 0, ch_mask);
     if (EnsureActionCompReadyOrEvict(action_comp)) {
-        SafeSetCurrentTime(action_comp, 0.0f);
         if (fn_reset_w != nullptr) fn_reset_w(comp_ptr, nullptr, 0);
         if (fn_set_w != nullptr) fn_set_w(comp_ptr, nullptr, 0, 1.0f, 0);
-        if (SafeSetLayerPlayRate(action_comp, rate)) {
+        const float start_dk_rate = ComputeVaultDynamicTempoRate(rate, 0.0f, false);
+        if (std::fabs(rate - 1.0f) > 0.005f && SafeSetLayerPlayRate(action_comp, start_dk_rate)) {
             g_st.vault_wide_rate_active = 1u;
         }
     }
@@ -2420,6 +2532,14 @@ static int StepDoubleKongPhase34(uint32_t human_ptr, uint32_t action_comp) {
     const float rate = GetVaultDoubleKongRate(g_st.vault_wide_retrigger_rt != 0u);
     const float base_dur = GetVaultOverDurSec(1u);
     const float u = ComputeVaultWideMonotonicU(action_comp, base_dur, rate, 1.2f);
+    if (action_comp != 0u && std::fabs(rate - 1.0f) > 0.005f) {
+        const float dyn_dk_rate = ComputeVaultDynamicTempoRate(rate, u, false);
+        if (g_st.vault_wide_rate_active == 0u || std::fabs(dyn_dk_rate - g_st.last_applied_play_rate) > 0.015f) {
+            if (SafeSetLayerPlayRate(action_comp, dyn_dk_rate)) {
+                g_st.vault_wide_rate_active = 1u;
+            }
+        }
+    }
 
     const float fx = g_st.vault_wide_fx;
     const float fy = g_st.vault_wide_fy;
@@ -2456,6 +2576,14 @@ static int StepVaultWideFeetPhase2(uint32_t human_ptr, uint32_t action_comp, con
     if (g_st.vault_wide_exit_ticks < 255u) ++g_st.vault_wide_exit_ticks;
     const float flow_rate = GetVaultWidePhase2Rate(g_st.vault_wide_rt != 0u, style);
     const float u = ComputeVaultWideMonotonicU(action_comp, GetVaultExitDurSec(style), flow_rate, 2.0f);
+    if (action_comp != 0u && std::fabs(flow_rate - 1.0f) > 0.005f) {
+        const float dyn_exit_rate = ComputeVaultDynamicTempoRate(flow_rate, u, true);
+        if (g_st.vault_wide_rate_active == 0u || std::fabs(dyn_exit_rate - g_st.last_applied_play_rate) > 0.015f) {
+            if (SafeSetLayerPlayRate(action_comp, dyn_exit_rate)) {
+                g_st.vault_wide_rate_active = 1u;
+            }
+        }
+    }
 
     const bool is_lip_fall = (g_st.vault_wide_is_flat_top == 3u);
     const float done_u = GetVaultWidePhase2DoneU(g_st.vault_wide_is_flat_top, style);
@@ -2490,7 +2618,8 @@ static int StepVaultWideFeetPhase2(uint32_t human_ptr, uint32_t action_comp, con
     // v4.92/v4.93/v5.05: Latch phase=5 (HumanGround walk/run) OR phase=6 (Natural Gravity Fall off high roof lip)!
     if (g_st.vault_wide_rate_active != 0u) {
         if (action_comp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
-            g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
+            g_st.wallrun_boost_active == 0 && g_st.wall_settle_rate_active == 0 &&
+            g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
             SafeSetLayerPlayRate(action_comp, 1.0f);
         }
         g_st.vault_wide_rate_active = 0u;
@@ -2498,6 +2627,7 @@ static int StepVaultWideFeetPhase2(uint32_t human_ptr, uint32_t action_comp, con
     g_st.vault_wide_finish_phase = is_lip_fall ? 6u : 5u;
     g_st.vault_wide_exit_ticks = 0u;
     g_st.vault_entry_anim_var = 0u;
+    g_st.vault_mirror_locked_f = 0u;
     if (is_lip_fall) {
         g_st.vault_grab_gate_ticks = 0u;
         g_st.vault_to_fall_f = 1u;
@@ -2607,7 +2737,8 @@ static int StartUnifiedStage3Finish(uint32_t human_ptr, uint32_t action_comp, co
     if (EnsureActionCompReadyOrEvict(action_comp)) {
         if (fn_reset_w != nullptr) fn_reset_w(comp_ptr, nullptr, 0);
         if (fn_set_w != nullptr) fn_set_w(comp_ptr, nullptr, 0, 1.0f, 0);
-        if (SafeSetLayerPlayRate(action_comp, flow_rate)) {
+        const float start_exit_rate = ComputeVaultDynamicTempoRate(flow_rate, 0.0f, true);
+        if (std::fabs(flow_rate - 1.0f) > 0.005f && SafeSetLayerPlayRate(action_comp, start_exit_rate)) {
             g_st.vault_wide_rate_active = 1u;
         }
     }
@@ -2724,19 +2855,31 @@ extern "C" int __cdecl TickVaultWideFeetPerFrameHelper(uint32_t hv_esi) {
         if (g_st.vault_over_started_f == 0u) return 0;
         const uint8_t style = (g_st.vault_entry_anim_var >= 1u && g_st.vault_entry_anim_var <= 3u)
                                   ? g_st.vault_entry_anim_var : 1u;
-        // v6.05 (Pass 91): Apply gait-matched & style-normalized Stage-2 Over speed cleanly through tick 6 so air-contact
-        // vault entries never miss rate application and stick on the obstacle surface at 1.00x!
+        // v6.17 (Pass 96C): 3-beat explosive & clear Stage-2 Over S-curve (fast hand-plant -> clear apex -> explosive push-off!)
+        // Updates smoothly every frame (removes old tick<=6 flat one-shot) and clears residual hold ticks on genuine time_done!
         const float over_rate = GetVaultStage2OverRate(style);
-        if (action_comp != 0u && g_st.vault_wide_rate_active == 0u && g_st.vault_over_ticks <= 6u &&
-            std::fabs(over_rate - 1.0f) > 0.005f) {
-            if (SafeSetLayerPlayRate(action_comp, over_rate)) {
-                g_st.vault_wide_rate_active = 1u;
-            }
-        }
-        if (g_st.vault_anim_hold_ticks > 0u) return 1;
         const float cur_t = (action_comp != 0u) ? SafeGetCurrentTime(action_comp) : -1.0f;
         const float tot_d = (action_comp != 0u) ? SafeGetTotalDuration(action_comp) : -1.0f;
+        if (action_comp != 0u && std::fabs(over_rate - 1.0f) > 0.005f) {
+            float u_over = 0.0f;
+            if (tot_d > 0.05f && tot_d < 1.2f && cur_t >= 0.0f) {
+                u_over = cur_t / tot_d;
+            } else {
+                const uint8_t max_t = GetVaultStage2OverMaxTicks(style);
+                u_over = (max_t > 0u) ? (static_cast<float>(g_st.vault_over_ticks) / static_cast<float>(max_t)) : 0.0f;
+            }
+            const float dyn_over_rate = ComputeVaultDynamicTempoRate(over_rate, u_over, false);
+            if (g_st.vault_wide_rate_active == 0u || std::fabs(dyn_over_rate - g_st.last_applied_play_rate) > 0.015f) {
+                if (SafeSetLayerPlayRate(action_comp, dyn_over_rate)) {
+                    g_st.vault_wide_rate_active = 1u;
+                }
+            }
+        }
         const bool time_done = (tot_d > 0.05f && tot_d < 1.0f && cur_t >= 0.0f && cur_t >= (tot_d - 0.025f));
+        if (time_done && g_st.vault_over_ticks >= 6u && g_st.vault_context_clip != 2u) {
+            g_st.vault_anim_hold_ticks = 0u;
+        }
+        if (g_st.vault_anim_hold_ticks > 0u) return 1;
         const bool tick_done = (g_st.vault_over_ticks >= GetVaultStage2OverMaxTicks(style));
         if (!time_done && !tick_done) {
             return 1;  // Stay in Stage-2 Over until hand-plant finishes!
@@ -2852,9 +2995,9 @@ extern "C" int __cdecl TickVaultWideFeetPerFrameHelper(uint32_t hv_esi) {
                 target_from_lip = floor_dist;
                 target_z = lip.z - floor_d;
             } else {
-                // Deep drop / roof lip -> glide cleanly past lip, then release into Natural Gravity Fall!
+                // Deep drop / roof lip -> athletic outward carry past lip, then release into Natural Gravity Fall!
                 mode_kind = 3u;
-                target_from_lip = is_rt ? 0.78f : 0.62f;
+                target_from_lip = is_rt ? 1.35f : 0.85f;
                 target_z = ent_pos.z - 0.25f;
             }
         }
@@ -2875,7 +3018,8 @@ extern "C" int __cdecl TickVaultWideFeetPerFrameHelper(uint32_t hv_esi) {
         if (target_probe_ok) {
             if (g_st.vault_wide_rate_active != 0u) {
                 if (action_comp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
-                    g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
+                    g_st.wallrun_boost_active == 0 && g_st.wall_settle_rate_active == 0 &&
+                    g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
                     SafeSetLayerPlayRate(action_comp, 1.0f);
                 }
                 g_st.vault_wide_rate_active = 0u;
@@ -3081,12 +3225,14 @@ extern "C" int __cdecl ShouldDeferVaultWideMountHelper(uint32_t hv_esi) {
         RestoreVaultWideSurfacePose(human_ptr);
         if (g_st.vault_wide_rate_active != 0u) {
             if (action_comp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
-                g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
+                g_st.wallrun_boost_active == 0 && g_st.wall_settle_rate_active == 0 &&
+                g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
                 SafeSetLayerPlayRate(action_comp, 1.0f);
             }
             g_st.vault_wide_rate_active = 0u;
         }
         g_st.vault_entry_anim_var = 0u;
+        g_st.vault_mirror_locked_f = 0u;
         g_st.vault_from_roof_lip_f = 0u;
         g_st.vault_direct_valid_f = 0u;
         return 0;
@@ -3224,6 +3370,7 @@ extern "C" int __cdecl EvaluateVaultHubExitHelper(uint32_t edi_iface, uint8_t* /
     g_st.vault_rt_carry_f = 0u;
     g_st.vault_rt_carry_style = 0u;
     g_st.vault_entry_anim_var = 0u;
+    g_st.vault_mirror_locked_f = 0u;
     g_st.v4_native_vault_active_ticks = 0;
     g_st.dive_open_untargeted_f = 1;
     g_st.dive_beam_f = 0;
@@ -4868,7 +5015,13 @@ static PolicyResult SolvePolicy_Unified(const SolveEnv& env, const GeoCand* geos
                 }
             }
             const float cand_horiz_cap = std::min(hard_horiz_ceil, surf_horiz_base + drop_extra_horiz);
-            const float eff_reach_cap = surf_reach_cap + (fg_drop_ok ? 0.45f : 0.0f) + bar_reach_bonus;
+            // v6.16 (Pass 96B): Align CTX_SWING Force-Grab eff_reach_cap with fg_base_ceil (7.35m RT / 5.90m LT)
+            // so forward upward ledges inside fg_base_ceil (live solve=119..126: h=6.33m, dz=+2.38m, effR=7.28m)
+            // aren't silently rejected by 7.00m eff_reach_cap and trap Ezio swinging on the bar!
+            const float fg_swing_reach_floor = (env.force_grab_only && env.ctx == CTX_SWING)
+                ? (fg_base_ceil + (is_rt ? 0.35f : 0.25f)) : 0.0f;
+            const float eff_reach_cap = std::max(surf_reach_cap + (fg_drop_ok ? 0.45f : 0.0f) + bar_reach_bonus,
+                                                 fg_swing_reach_floor);
             const float up_cost = (g.dz > 0.0f) ? (up_cost_w * g.dz) : 0.0f;
             const float drop_help = (g.dz < 0.0f) ? (drop_help_w * ((-g.dz < max_drop_help_m) ? -g.dz : max_drop_help_m)) : 0.0f;
             const float eff_reach = g.horiz + up_cost - drop_help;
@@ -4882,52 +5035,38 @@ static PolicyResult SolvePolicy_Unified(const SolveEnv& env, const GeoCand* geos
             }
         }
 
-        // Wall-facing normal check (100% unified across LT & RT!)
+        // Wall-facing normal check (v6.23 Pass 96Q: consolidated into 3 clean continuous geometric cases, 100% unified LT & RT)
         bool wall_facing_ok = false;
-        if (g.nlen > 1e-4f) {
-            wall_facing_ok = (g.dot_aim > min_wall_dot);
-            if (!wall_facing_ok && (env.ctx == CTX_SWING || env.ctx == CTX_WALL_EJECT || env.force_grab_only || g.ang_deg <= 25.0f) && g.horiz > 0.05f) {
-                wall_facing_ok = (g.dot_dir > min_wall_dot);
-            }
-            if (!wall_facing_ok && env.ctx == CTX_WALL_EJECT &&
-                g.dot_aim >= -0.15f && (g.horiz <= 0.05f || g.dot_dir >= -0.15f)) {
-                wall_facing_ok = true;
-            }
-            // v5.70 (Pass B) / v6.14 (Pass 95C-4): On CTX_SWING, accept aimed angled/glancing walls straight ahead
-            // AND genuinely facing elevated bars/ledges when looking UP (fixes live v6.13 sid=366 cam=+32.9 UP dD=0.25!).
-            if (!wall_facing_ok && env.ctx == CTX_SWING && g.ang_deg <= 32.0f &&
-                g.dot_aim >= -0.10f && (g.horiz <= 0.05f || g.dot_dir >= -0.10f)) {
-                wall_facing_ok = true;
-            }
-            if (!wall_facing_ok && env.ctx == CTX_SWING &&
-                ((env.cam_band == CAM_BAND_UP && g.dz >= 0.80f) || g.is_any_bar_or_pole) &&
-                g.horiz > 0.05f && g.dot_dir >= 0.20f && g.ang_deg <= 85.0f) {
-                wall_facing_ok = true;
-            }
-            // v5.78 (Pass 69D): Accept dead-center angled climb/wall faces ahead on Ground/NSO for non-Force-Grab
-            // solves (preserves strict 0.35 wall-clip shield on Force-Grab B while fixing RT Force-Foot/Jump 0x40/0xC0 misses!).
-            if (!wall_facing_ok && !env.force_grab_only && env.ctx == CTX_GROUND_NSO &&
-                ((g.mask58 & 0x40u) != 0u) && g.ang_deg <= 20.0f && g.dz >= 0.15f &&
-                g.dot_aim >= 0.05f && (g.horiz <= 0.05f || g.dot_dir >= 0.05f)) {
-                wall_facing_ok = true;
-            }
-            if (!wall_facing_ok && g.is_native_swing_bar &&
-                (env.cam_band == CAM_BAND_UP || env.ctx == CTX_SWING || is_nso_caller || g.dz >= 1.10f || g.dz <= -0.45f) &&
-                (g.dot_dir > 0.25f || g.dot_aim > 0.25f)) {
-                wall_facing_ok = true;
-            }
-            // v5.04/v5.15: Force-Grab catches side-angled balconies below roof lip AND off-axis swing/wall-eject edges
-            // (real exterior corners on ground already pass via dot_dir > 0.35 without letting oblique clip traps through!).
-            if (!wall_facing_ok && env.force_grab_only &&
-                ((env.cam_band == CAM_BAND_DOWN && g.dz <= -0.80f && g.horiz >= 0.15f && g.horiz <= 2.40f && g.dot_aim >= -0.25f) ||
-                 ((env.ctx == CTX_SWING || env.ctx == CTX_WALL_EJECT) && g.dot_aim >= -0.15f && (g.horiz <= 0.05f || g.dot_dir >= -0.15f)))) {
-                wall_facing_ok = true;
-            }
-        } else if (env.force_grab_only || g.is_native_swing_bar) {
+        if (g.is_converted_swing_pole || (g.nlen <= 1e-4f && (env.force_grab_only || g.is_native_swing_bar))) {
+            // Case 1: Omnidirectional poles or upward/zero-XY edge normals (bars, roof lips under Force-Grab)
             wall_facing_ok = true;
-        }
-        if (g.is_converted_swing_pole) {
-            wall_facing_ok = true;
+        } else if (g.nlen > 1e-4f) {
+            const float eff_dot = (g.horiz > 0.05f) ? std::max(g.dot_aim, g.dot_dir) : g.dot_aim;
+            const float min_both_dot = (g.horiz > 0.05f) ? std::min(g.dot_aim, g.dot_dir) : g.dot_aim;
+
+            // Case 2: Standard Wall Face or Overhead Bar/Ledge facing the player or aim sightline
+            const bool direct_face =
+                (g.dot_aim > min_wall_dot) ||
+                ((env.ctx == CTX_SWING || env.ctx == CTX_WALL_EJECT || env.force_grab_only || g.ang_deg <= 25.0f) &&
+                 g.horiz > 0.05f && g.dot_dir > min_wall_dot);
+            const bool overhead_bar_face =
+                (g.is_native_swing_bar &&
+                 (env.cam_band == CAM_BAND_UP || env.ctx == CTX_SWING || is_nso_caller || g.dz >= 1.10f || g.dz <= -0.45f) &&
+                 eff_dot > 0.25f) ||
+                (env.ctx == CTX_SWING && ((env.cam_band == CAM_BAND_UP && g.dz >= 0.80f) || g.is_any_bar_or_pole) &&
+                 g.horiz > 0.05f && g.dot_dir >= 0.20f && g.ang_deg <= 85.0f);
+
+            // Case 3: Glancing / Off-Axis Ledge, Angled Climb Wall, or Below-Lip Force-Grab Rim (consistent horiz > 0.05m)
+            const bool glancing_rim_face =
+                (env.ctx == CTX_WALL_EJECT && min_both_dot >= -0.15f) ||
+                (env.ctx == CTX_SWING && ((env.force_grab_only && min_both_dot >= -0.15f) ||
+                                          (g.ang_deg <= 32.0f && min_both_dot >= -0.10f))) ||
+                (!env.force_grab_only && env.ctx == CTX_GROUND_NSO && ((g.mask58 & 0x40u) != 0u) &&
+                 g.ang_deg <= 20.0f && g.dz >= 0.15f && min_both_dot >= 0.05f) ||
+                (env.force_grab_only && env.cam_band == CAM_BAND_DOWN &&
+                 g.dz <= -0.80f && g.horiz > 0.05f && g.horiz <= 2.40f && g.dot_aim >= -0.25f);
+
+            wall_facing_ok = direct_face || overhead_bar_face || glancing_rim_face;
         }
 
         // Candidate Mask Classification (100% unified across LT & RT!)
@@ -5234,9 +5373,10 @@ static PolicyResult SolvePolicy_Unified(const SolveEnv& env, const GeoCand* geos
         float fallback_cone = env.force_grab_only ? std::min(56.0f, std::max(56.0f, cfg_fb + 10.0f)) : cfg_fb;
         if (env.is_vault_hub_exit) {
             if (g_st.vault_rt_carry_f != 0u && !env.force_grab_only && !IsGrabMask(cand_mask)) {
-                // v5.31/v5.48: Tight forward pump-out corridor for RT Vault Carry foot landings; grabs keep full 34/52 deg!
-                primary_cone = 22.0f;
-                fallback_cone = 28.0f;
+                // v6.17 (Pass 96H): Widened big-gap RT Vault Carry corridor (30/44 deg, lat<=1.90m) so vaults across
+                // wide rooftop gaps catch the far roof instead of dropping into 0x0109BB53 mid-air!
+                primary_cone = 30.0f;
+                fallback_cone = 44.0f;
             } else {
                 primary_cone = env.force_grab_only ? 42.0f : 34.0f;
                 fallback_cone = env.force_grab_only ? 64.0f : 52.0f;
@@ -5256,11 +5396,11 @@ static PolicyResult SolvePolicy_Unified(const SolveEnv& env, const GeoCand* geos
             if (env.horse_flip_perch) { primary_cone = 180.0f; fallback_cone = 180.0f; min_fwd = -1.50f; }
             else if (env.force_grab_only) { primary_cone = 65.0f; fallback_cone = 90.0f; min_fwd = 0.02f; }
             else {
-                primary_cone = (g_cfg.swing_side_deg > 15.0f) ? g_cfg.swing_side_deg : 135.0f;
-                // v6.14 (Pass 95C-4): When looking UP or aiming at a bar/pole, allow fallback up to 92 deg (Tier 1)
-                // so shoulder-clamped elevated bars right in view (live v6.13 sid=349 ang=78.3) are never REJ_CONE'd!
+                // v6.17 (Pass 96G): Keep aim cone crisp (<= 75 deg around your chosen 360-deg stick aim!)
+                // even when SwingSideDeg = 180.0 unlocks full 8-way N/NE/E/SE/S/SW/W/NW swing ejects!
+                primary_cone = (g_cfg.swing_side_deg > 15.0f) ? std::min(g_cfg.swing_side_deg, 75.0f) : 75.0f;
                 fallback_cone = (env.cam_band == CAM_BAND_UP || g.is_any_bar_or_pole)
-                    ? std::max(primary_cone, 92.0f) : primary_cone;
+                    ? std::max(primary_cone, 80.0f) : primary_cone;
                 min_fwd = -0.15f;
             }
         } else if (env.ctx == CTX_WALL_EJECT || env.ctx == CTX_AIR) {
@@ -5269,7 +5409,7 @@ static PolicyResult SolvePolicy_Unified(const SolveEnv& env, const GeoCand* geos
             min_fwd = (env.ctx == CTX_WALL_EJECT && env.caller_rva != 0x162C604u && g.horiz <= 0.35f && std::fabs(g.dz) >= 0.55f) ? -0.10f : 0.05f;
         }
         if (g.fwd < min_fwd || g.ang_deg > fallback_cone ||
-            (env.is_vault_hub_exit && g_st.vault_rt_carry_f != 0u && !env.force_grab_only && !IsGrabMask(cand_mask) && g.lat > 1.15f)) {
+            (env.is_vault_hub_exit && g_st.vault_rt_carry_f != 0u && !env.force_grab_only && !IsGrabMask(cand_mask) && g.lat > 1.90f)) {
             if (env.census_on) s_census_rows[i].status = "REJ_CONE";
             continue;
         }
@@ -5384,13 +5524,37 @@ static PolicyResult SolvePolicy_Unified(const SolveEnv& env, const GeoCand* geos
             if (env.census_on) s_census_rows[i].status = "REJ_FLIP_CLOSE";
             continue;
         }
-        // v6.02 (Pass 88): Free-Hang Bar Swing (CTX_SWING) must NEVER lock vertical straight-overhead self/bar points
-        // (horiz < 0.65m && (dz > 1.00f || slope > 65 deg)): directly above the bar Ezio is holding and crashes
-        // Anvil's jump blendspace interpolator (+0x00BB3187, live v6.01 solve #535 h=0.24m dz=+2.39m slope=84 deg)!
-        if (env.ctx == CTX_SWING && !env.horse_flip_perch &&
-            g.horiz < 0.65f && (g.dz > 1.00f || g.slope_deg > 65.0f)) {
-            if (env.census_on) s_census_rows[i].status = "REJ_SWING_OVERHEAD";
-            continue;
+        // v6.02 (Pass 88) / v6.17 (Pass 96F): Free-Hang Bar Swing (0x0292655B, jump_type==3) Anvil Engine Invariants:
+        //   1) +0x00BBA720 -> +0x00BBBF00 -> +0x00BB30A0 (+0x00BB3187 crash!): 0x0292655B only has an 8-float forward
+        //      blendspace weight array [0..7]. Because Hook #22 (Pass 96F) transactionally aligns Entity.Forward to
+        //      (env.aim_x, env.aim_y) on launch (and restores on stay-on-bar), Anvil's SignedAngle2D(Entity.Forward, Target)
+        //      equals g.ang_deg! Guard g.fwd >= 0.30m && g.ang_deg <= 80.0 deg (safe margin below 90 deg PI/2 cliff)
+        //      while keeping full directional +/-75 deg swing ejects 100% open!
+        //   2) Walkable Overhang / Same-Structure Topside Reject: Ezio's hands sit +2.00..+2.45m above player_coords.z.
+        //      Reject steep walkable topsides at/above hand height (dz>=1.85m, h<=3.00m, slope>=38 deg) & tangential
+        //      same-overhang edges (dot_dir<0.30, live solve=85/86 dz=+2.39m dot_dir=0.00) plus same-beam overhead perches
+        //      (use Y Horse Flip for same-bar perch; opposite roofs/walls/bars across gaps remain 100% intact!).
+        if (env.ctx == CTX_SWING && !env.horse_flip_perch) {
+            if (g.horiz < 0.65f && (g.dz > 1.00f || g.slope_deg > 65.0f)) {
+                if (env.census_on) s_census_rows[i].status = "REJ_SWING_OVERHEAD";
+                continue;
+            }
+            if (g.fwd < 0.30f || (g.horiz > 0.05f && g.ang_deg > 80.0f)) {
+                if (env.census_on) s_census_rows[i].status = "REJ_SWING_HEMISPHERE";
+                continue;
+            }
+            if (g.dz >= 1.85f) {
+                const bool same_beam_perch = IsFootMask(cand_mask) && g.horiz <= 1.50f && g.slope_deg >= 48.0f;
+                const bool overhang_walk_top = !g.is_any_bar_or_pole && IsFootMask(cand_mask) &&
+                                               g.horiz <= 3.00f && g.slope_deg >= 38.0f;
+                const bool overhang_side_lip = !g.is_any_bar_or_pole &&
+                                               (IsFootMask(cand_mask) || g.is_standable_ledge_0x80) &&
+                                               g.horiz <= 3.20f && g.nlen > 0.50f && g.dot_dir < 0.30f;
+                if (same_beam_perch || overhang_walk_top || overhang_side_lip) {
+                    if (env.census_on) s_census_rows[i].status = "REJ_SWING_TOPSIDE";
+                    continue;
+                }
+            }
         }
         if ((env.ctx == CTX_WALL_EJECT || env.ctx == CTX_SWING) &&
             (env.force_foot_prio || env.force_grab_only) &&
@@ -5484,7 +5648,7 @@ static PolicyResult SolvePolicy_Unified(const SolveEnv& env, const GeoCand* geos
             //    - Overhead bars / swing grabs & level swing beams (sub54==0x10) intersect the upward flight arch z_arc(x)!
             const bool is_swing_beam_or_bar = (env.ctx == CTX_SWING) &&
                 (c.is_any_bar_or_pole || (((c.raw_mask & (0x01u | 0x03u | 0x80u)) != 0u) && c.sub54 == 0x10u && c.dz >= -0.25f));
-            const float x_eval = std::max(0.25f, c.fwd);
+            const float x_eval = std::max(0.25f, c.horiz);
             const float z_aim = cp.EvalAimRayZ(x_eval);
             const float z_arc = cp.EvalFlightArcZ(x_eval);
             const float dz_err = (c.is_any_bar_or_pole || c.wants_bar_grab || is_swing_beam_or_bar)
@@ -5562,9 +5726,12 @@ static PolicyResult SolvePolicy_Unified(const SolveEnv& env, const GeoCand* geos
                     swing_cam_sight_pen = 1.60f * std::max(0.0f, 1.0f - cam_sight_dot);
                 }
             }
+            // v6.23 (Pass 96Q): Distance-invariant angular lateral scoring (2.50 * |sin(theta)| for horiz >= 1.50m,
+            // singularity-free close floor, exact 2.50m scale parity with existing modifiers & passive quality floor!)
+            const float lat_ang = c.lat * (2.50f / std::max(1.50f, c.horiz));
             score = -2.20f * dz_err
-                    - 2.60f * c.lat
-                    - 0.80f * c.lat * c.lat
+                    - 2.60f * lat_ang
+                    - 0.80f * lat_ang * lat_ang
                     - fwd_fit_w * dist_fit
                     - arc_warp_pen
                     - swing_cam_sight_pen
@@ -5878,22 +6045,17 @@ extern "C" void __cdecl RankParkourTargetHelper(uint8_t* ebx, uint8_t* ebp) {
     } else {
         ComputeUnitAim2D(&aim_x, &aim_y);
     }
-    // v5.61: Align CTX_SWING target-cone aim with ApplyEnhancedDirectionHelper (#37)'s exact shoulder clamp!
-    // Prevents angled swings (e.g. 138 deg stick) from REJ_CONE-ing targets found along the clamped search vector,
-    // and aligns neutral-stick back-camera ejects straight forward along Ezio's swing facing (player_rotation).
+    // v6.17 (Pass 96F): Use the EXACT same (nx, ny) written by Hook #22 (+0x01E9098 -> +0x16FF341) into
+    // Entity.WorldMatrix & [ebp-0xC0] so Anvil's solver, RankParkourTargetHelper, and 0x0292655B agree 1:1!
     if (ctx == CTX_SWING && g_st.swing_horse_flip_perch_latch == 0) {
-        const float raw_pfx = (g_st.swing_anchor_valid != 0u) ? g_st.swing_anchor_fx : g_st.player_rotation.x;
-        const float raw_pfy = (g_st.swing_anchor_valid != 0u) ? g_st.swing_anchor_fy : g_st.player_rotation.y;
-        const float pr2 = raw_pfx * raw_pfx + raw_pfy * raw_pfy;
-        if (pr2 > 1e-6f && std::isfinite(pr2)) {
-            const float inv_pr = 1.0f / std::sqrt(pr2);
-            const float pfx = raw_pfx * inv_pr;
-            const float pfy = raw_pfy * inv_pr;
-            if (g_st.stick_parkour_pushed_f == 0 && (pfx * aim_x + pfy * aim_y) < 0.0f) {
-                aim_x = pfx;
-                aim_y = pfy;
-            } else {
-                ClampSwingAimToShoulder(pfx, pfy, aim_x, aim_y, &aim_x, &aim_y);
+        if (g_st.swing_mat_temp_rotated_f != 0u) {
+            aim_x = g_st.swing_temp_aim_x;
+            aim_y = g_st.swing_temp_aim_y;
+        } else {
+            float sw_ax = 0.0f, sw_ay = 0.0f;
+            if (ResolveSwingAim2D(g_st.player_rotation.x, g_st.player_rotation.y, &sw_ax, &sw_ay)) {
+                aim_x = sw_ax;
+                aim_y = sw_ay;
             }
         }
     }
@@ -6134,6 +6296,7 @@ extern "C" void __cdecl RankParkourTargetHelper(uint8_t* ebx, uint8_t* ebp) {
                     g_st.vault_rt_carry_f = 0u;
                     g_st.vault_rt_carry_style = 0u;
                     g_st.vault_entry_anim_var = 0u;
+                    g_st.vault_mirror_locked_f = 0u;
                 }
                 g_st.vault_to_fall_f = 0;             // Carry/Jump (NOT static vault drop!) -> ledge grabs & wall catch stay unlocked!
                 g_st.vault_land_smooth_f = (keep_carry || exit_is_uphill_jump) ? 1u : 0u;  // v5.33/v5.52: RT Vault Carry & uphill vault-jump ALWAYS land smooth!

@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// ACR_APS.asi (AC: Advanced Puppeteering System) - Engine Primitives
+// ACR_Erudito.asi (Project Erudito) - Engine Primitives
 // Ticket: T-056-parkour
 // Scope: Alias classifiers, White Room safety guards, ActionComp safe callers,
 //        Havok PhysMover Capsule Tuck (Flips + Option-B Vaults), Roll & Crouch.
@@ -105,6 +105,52 @@ static bool IsPlayerWallHangAlias(uint32_t a) {
     }
 }
 
+// v6.16 (Pass 96B) / v6.23 (Pass 96Q): Wall-hang catch/crest/climb settle clips where a flick pressed
+// during the initial 85-120ms physical hand-contact window must stay latched until early breakout fires!
+static bool IsWallHangUninterruptibleSettleAlias(uint32_t a) {
+    if (IsPlayerWallHangAlias(a)) return true;
+    switch (a) {
+        case 0x035F11AFu:  // wall-hang catch arrival settle (600ms live ACR_AnimTiming)
+        case 0x3BD06488u:  // walling_hookblade_cancel_tr_wait (1066ms; uninterruptible after 300ms!)
+        case 0x3BD05B01u:  // walling_hookblade_start_*
+        case 0x0106D2C5u:  // wall climb-up step (735ms)
+        case 0x39193BBAu:  // climb-up onto ledge (734ms)
+        case 0x01B7093Cu: case 0x01B7093Du: case 0xA5CCE934u:  // wall reach / step settle
+            return true;
+        default:
+            return false;
+    }
+}
+
+// v6.23 (Pass 96Q): Pure root-cause breakout predicate for HumanLedge cmd==1 (Wall Eject):
+//   - Allows interrupting Uninterruptible wall-catch settle ([0x1064] @ +0x0669FBC) right after physical hand
+//     contact (cur_t >= 0.085s, fallback >= 5t), and intermediate climb steps ([0x1076] @ +0x0662D00) right
+//     after hand-reach contact (cur_t >= 0.120s, fallback >= 7t), letting Anvil's native 0.20s AROLLBROLL
+//     BlendIn into 0x011FFC1A/B produce crisp hand-touch -> weight-shift -> instant eject!
+//   - Never breaks launch windups (0x011FFC1A/B), hookblade upward start (0x3BD05B01), already-open hang idle
+//     (0x0106F2E8), free-hang bar swings (0x023E0C60..62), combat, or stumbles.
+static bool EvaluateWallCatchEarlyEjectBreakout(
+    uint32_t alias, float cur_t, float tot_d, uint32_t wall_hang_ticks, bool is_climb_substate
+) {
+    switch (alias) {
+        case 0x011FFC1Au: case 0x011FFC1Bu:  // active wall-eject launch windup
+        case 0x3BD05B01u:                     // hookblade upward leap start
+        case 0x0106F2E8u:                     // hang idle (already interruptible in vanilla)
+        case 0x023E0C60u: case 0x023E0C61u: case 0x023E0C62u:  // free-hang bar swing
+            return false;
+        default:
+            break;
+    }
+    if (IsCombatAlias(alias) || IsStumbleAlias(alias)) return false;
+    // v6.24 (Pass 96R): Crisp 35ms (~2f) catch / 60ms (~3-4f) climb-step physical hand-contact floor
+    const float min_contact_t = is_climb_substate ? 0.060f : 0.035f;
+    const uint32_t min_fallback_ticks = is_climb_substate ? 4u : 2u;
+    if (tot_d > 0.05f && tot_d < 3.0f && cur_t >= 0.0f) {
+        return cur_t >= min_contact_t;
+    }
+    return wall_hang_ticks >= min_fallback_ticks;
+}
+
 static bool IsPlayerResetToGroundAlias(uint32_t a) {
     switch (a) {
         case 0x00000030u: case 0x00000031u: case 0x00000032u:
@@ -154,7 +200,7 @@ static bool IsArcStage1FlipCandidateAlias(uint32_t a, bool allow_lof = false) {
 
 static bool IsArcStage2FlipCandidateAlias(uint32_t a, float ab_horiz, bool allow_lof = false) {
     if (allow_lof && a == 0x23A949B2u) {
-        // v4.47: High Leap-of-Faith 0x0800 Stage 2 (strictly Flip-armed; supports steep tower drops >= 0.35m!)
+        // v4.47: High Leap-of-Faith 0x0800 Stage 2 (strictly Flip-armed)
         return ab_horiz >= 0.35f;
     }
     if (ab_horiz < 0.45f) return false;
@@ -401,6 +447,7 @@ static bool EnsureActionCompReadyOrEvict(uint32_t action_comp) {
             g_st.pPlayerActionComp = 0;
             g_st.flip_playrate_active = 0;
             g_st.wallrun_boost_active = 0;
+            g_st.wall_settle_rate_active = 0;
             g_st.gait_rate_active = 0;
             g_st.roll_rate_active = 0;
             g_st.vault_wide_rate_active = 0;
@@ -655,6 +702,40 @@ static inline float GetVaultStage2OverRate(uint8_t /*style*/ = 0u) {
     return GetVaultPlayRate();
 }
 
+// v6.17 (Pass 96C): Single-owner 3-beat explosive & clear vault tempo S-curve (scales proportionally with F10 VaultPlayRate).
+//   - Pure 1.00x vanilla override stays untouched (1.00f).
+//   - Stage-2 Over / Double-Kong (is_stage3_exit == false):
+//       * 0.00..0.28 hand-plant:  1.20x * base (~1.50x @ 1.25x) — snappy punch onto obstacle
+//       * 0.28..0.66 apex beat:   0.90x * base (~1.125x @ 1.25x) — clear readable silhouette over top
+//       * 0.66..1.00 push-off:    1.24x * base (~1.55x @ 1.25x) — explosive drive off hands
+//   - Stage-3 Exit (is_stage3_exit == true):
+//       * 0.00..0.52 carry burst: 1.20x * base (~1.50x @ 1.25x) — explosive push-off flight
+//       * 0.52..0.82 -> 0.96x * base (~1.20x @ 1.25x) — controlled planted touchdown into upright running
+static inline float ComputeVaultDynamicTempoRate(float base_rate, float u, bool is_stage3_exit) {
+    if (!std::isfinite(base_rate) || std::fabs(base_rate - 1.0f) <= 0.005f) return 1.0f;
+    if (!std::isfinite(u) || u < 0.0f) u = 0.0f;
+    if (u > 1.0f) u = 1.0f;
+    auto Smooth01 = [](float x, float e0, float e1) -> float {
+        if (x <= e0) return 0.0f;
+        if (x >= e1) return 1.0f;
+        const float t = (x - e0) / (e1 - e0);
+        return t * t * (3.0f - 2.0f * t);
+    };
+    float mult = 1.0f;
+    if (is_stage3_exit) {
+        const float s_land = Smooth01(u, 0.52f, 0.82f);
+        mult = 1.20f + (0.96f - 1.20f) * s_land;
+    } else {
+        const float s_apex = Smooth01(u, 0.23f, 0.33f);
+        const float s_push = Smooth01(u, 0.61f, 0.71f);
+        mult = 1.20f + (0.94f - 1.20f) * s_apex + (1.24f - 0.94f) * s_push;
+    }
+    float r = base_rate * mult;
+    if (r < 0.80f) r = 0.80f;
+    if (r > 1.85f) r = 1.85f;
+    return r;
+}
+
 // v5.73 ([B-12]/[B-13]): Single-owner Vault alias, duration, and L/R mirror resolver shared across Targeting/Tricks/Router!
 static inline uint32_t GetVaultEntryAlias(uint8_t style, bool mirror) {
     const uint8_t s = (style >= 1u && style <= 3u) ? style : 1u;
@@ -780,11 +861,49 @@ static inline uint8_t GetVaultStage2OverMaxTicks(uint8_t style) {
     return static_cast<uint8_t>(mt);
 }
 
+// v6.17 (Pass 96C): Single-owner restore for accelerated grab-to-grab wall-settle tail play rate.
+static void RestoreWallSettlePlayRate(uint32_t action_comp) {
+    if (g_st.wall_settle_rate_active == 0u) return;
+    const uint32_t comp = (action_comp != 0u) ? action_comp : g_st.pPlayerActionComp;
+    g_st.wall_settle_rate_active = 0u;
+    if (comp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
+        g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 &&
+        g_st.vault_wide_rate_active == 0 && g_st.crouch_on == 0) {
+        SafeSetLayerPlayRate(comp, 1.0f);
+    }
+}
+
+// v6.23 (Pass 96Q): Hook #174 (+0x0669FBC Substate [0x1064]) & Hook #175 (+0x0662D00 Substate [0x1076])
+// Single-owner root fix for instant hand-touch -> weight-shift -> eject on HumanLedge cmd==1.
+static uint32_t __cdecl CanEarlyBreakWallCatchSettleHelper(
+    uint32_t human_ledge_ptr, uint32_t is_climb_substate, uint32_t ret_addr
+) {
+    if (g_st.v4_vanilla_target_f != 0u || g_st.wall_eject_armed_f == 0u) return 0u;
+    if (g_st.on_air_f != 0u || g_st.on_hang_free_f != 0u) return 0u;
+    if (is_climb_substate != 0u && g_base != 0u) {
+        // Strictly whitelist the two cmd==1 (Wall Eject) call sites into +0x0662D00 (NEVER cmd==0x12!).
+        const uint32_t ret_rva = ret_addr - static_cast<uint32_t>(g_base);
+        if (ret_rva != 0x0678048u && ret_rva != 0x0668A55u) return 0u;
+    }
+    if (!ValidatePlayerHumanState(human_ledge_ptr, nullptr, nullptr)) return 0u;
+
+    float cur_t = -1.0f;
+    float tot_d = 0.0f;
+    if (g_st.pPlayerActionComp != 0u) {
+        cur_t = SafeGetCurrentTime(g_st.pPlayerActionComp);
+        tot_d = SafeGetTotalDuration(g_st.pPlayerActionComp);
+    }
+    return EvaluateWallCatchEarlyEjectBreakout(
+        g_st.last_alias, cur_t, tot_d, g_st.wall_hang_ticks, is_climb_substate != 0u
+    ) ? 1u : 0u;
+}
+
 static void ResetVaultWideFinishState(uint32_t action_comp) {
     if (g_st.vault_wide_rate_active != 0u) {
         const uint32_t comp = (action_comp != 0u) ? action_comp : g_st.pPlayerActionComp;
         if (comp != 0u && g_st.flip_playrate_active == 0 && g_st.live_arc_rate_active == 0 &&
-            g_st.wallrun_boost_active == 0 && g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
+            g_st.wallrun_boost_active == 0 && g_st.wall_settle_rate_active == 0 &&
+            g_st.roll_rate_active == 0 && g_st.crouch_on == 0) {
             SafeSetLayerPlayRate(comp, 1.0f);
         }
         g_st.vault_wide_rate_active = 0u;
@@ -985,7 +1104,8 @@ static void UpdatePlayerJumpSwingCapsule(uint32_t human_ptr, float tau, bool is_
 }
 
 static void ResetPlayerFlipPlayRateAndArcState(uint32_t action_comp, bool clear_arc_state) {
-    if ((g_st.flip_playrate_active != 0 || g_st.live_arc_rate_active != 0 || g_st.wallrun_boost_active != 0) && action_comp != 0) {
+    if ((g_st.flip_playrate_active != 0 || g_st.live_arc_rate_active != 0 || g_st.wallrun_boost_active != 0) &&
+        action_comp != 0 && g_st.wall_settle_rate_active == 0) {
         SafeSetLayerPlayRate(action_comp, 1.0f);
     }
     g_st.flip_playrate_active = 0;
@@ -1004,6 +1124,10 @@ static void ResetPlayerFlipPlayRateAndArcState(uint32_t action_comp, bool clear_
         g_st.arc_vault_style = 0;
         g_st.arc_vault_orig_s2_alias = 0;
         g_st.arc_vault_grab_handoff_f = 0;
+        g_st.arc_is_lof_flip_f = 0;
+        g_st.arc_lof_handoff_done_f = 0;
+        g_st.arc_lof_flip_dur = 0.0f;
+        g_st.arc_lof_flip_start_w = 0.0f;
         g_st.arc_orig_d_s1 = 0.0f;
         g_st.arc_orig_d_s2 = 0.0f;
         g_st.arc_total_dur = 0.0f;
@@ -1140,6 +1264,8 @@ extern "C" void __cdecl OnPlayerEntityCapturedHelper(uint32_t new_ent) {
     g_st.vault_tr_over_tick = 0;
     g_st.vault_entry_anim_tick = 0;
     g_st.vault_entry_anim_var = 0;
+    g_st.vault_mirror_f = 0;
+    g_st.vault_mirror_locked_f = 0;
     g_st.vault_jump_interrupt_f = 0;
     g_st.vault_hang_180_latch_f = 0;
     g_st.vault_stick_was_pushed = 0;
@@ -1162,6 +1288,14 @@ extern "C" void __cdecl OnPlayerEntityCapturedHelper(uint32_t new_ent) {
     g_st.free_hang_swing_armed = 0;
     g_st.swing_diag_ticks = 0;
     g_st.swing_diag_f = 0;
+    g_st.swing_launch_dir_x = 0.0f;
+    g_st.swing_launch_dir_y = 0.0f;
+    g_st.swing_launch_dir_valid = 0u;
+    g_st.swing_saved_right = {};
+    g_st.swing_saved_fwd = {};
+    g_st.swing_temp_aim_x = 0.0f;
+    g_st.swing_temp_aim_y = 0.0f;
+    g_st.swing_mat_temp_rotated_f = 0u;
     g_st.swing_self_flip_f = 0;
     g_st.swing_block_180_f = 0;
     g_st.force_swing_f = 0;
@@ -1175,6 +1309,9 @@ extern "C" void __cdecl OnPlayerEntityCapturedHelper(uint32_t new_ent) {
     g_st.trick_jump_started = 0;
     g_st.trick_launch_tier = 0;
     g_st.player_wall_hang_latch = 0;
+    g_st.wall_flick_eject_ticks = 0;
+    g_st.wall_flick_settle_hold_ticks = 0;
+    g_st.wall_settle_rate_active = 0;
     g_st.wall_trick_pending = 0;
     g_st.wall_eject_hold_ticks = 0;
     g_st.has_locked_target = 0;
@@ -1402,12 +1539,12 @@ static bool FireRollNow(bool is_rt, bool stick_pushed, bool mini_roll = false) {
     float seek_sec = 0.0f;
     int body_ticks = 24;
     if (mini_roll) {
-        // v6.10 (Pass 95A): Compact upright-finishing flip-recovery mini-roll on 1.000s ACU #5851 (#4749):
-        // seek=0.16s straight into tucked shoulder somersault, finish at clip t=0.90s upright (hipsZ~0.88m,
-        // 33t @ 1.35x = 0.550s, compact travel -> zero upright exit snap!).
-        seek_sec = 0.16f;
+        // v6.17 (Pass 96H-3): End-phase roll-out recovery on 1.000s ACU #5851 (#4749) for cut-short flips (<68%):
+        // seek=0.42s skips the 0.13..0.27s leg-kicked-up entry pose completely (HipsZ=0.19m -> 0.88m smooth stand-up
+        // roll-out into sprint, 22t @ 1.35x = 367ms — zero leg-out flash pose!).
+        seek_sec = 0.42f;
         body_ticks = static_cast<int>((0.91f - seek_sec) * 60.0f / safe_rate + 0.5f);
-        if (body_ticks < 22) body_ticks = 22;
+        if (body_ticks < 18) body_ticks = 18;
     } else {
         const int base_ticks = is_staged_alias ? (is_rt ? g_cfg.roll_rt_body_ticks : g_cfg.roll_lt_body_ticks) : 42;
         seek_sec = (is_staged_alias && std::isfinite(g_cfg.roll_entry_seek_sec) && g_cfg.roll_entry_seek_sec > 0.005f)
@@ -2088,6 +2225,7 @@ static uint8_t GetActivePlayRateOwnerCode() {
     if (g_st.midair_dive_active != 0u) return 3u;
     if (g_st.live_arc_rate_active != 0) return (g_st.live_arc_is_open != 0) ? 5u : 4u;
     if (g_st.wallrun_boost_active != 0) return 6u;
+    if (g_st.wall_settle_rate_active != 0u) return 11u;
     if (g_st.roll_rate_active != 0) return 7u;
     if (g_st.vault_crouch_shuffle_style >= 13u || g_st.shuffle_runout_phase != 0u) return 8u;
     if (g_st.crouch_on != 0 && std::fabs(g_st.crouch_rate_val - 1.0f) > 0.01f) return 9u;
@@ -2096,11 +2234,11 @@ static uint8_t GetActivePlayRateOwnerCode() {
 }
 
 static const char* PlayRateOwnerName(uint8_t o) {
-    static const char* const kNames[11] = {
+    static const char* const kNames[12] = {
         "VANILLA", "FLIP", "VAULT", "DIVE", "JUMP_ARC", "OPEN_IMP",
-        "WALLRUN", "ROLL", "SHUFFLE", "CROUCH", "GAIT"
+        "WALLRUN", "ROLL", "SHUFFLE", "CROUCH", "GAIT", "WALL_ST"
     };
-    return (o < 11u) ? kNames[o] : "VANILLA";
+    return (o < 12u) ? kNames[o] : "VANILLA";
 }
 
 static void EmitSequenceTraceEvent(
@@ -2573,7 +2711,7 @@ static void TickParkourTelemetry() {
         }
     }
 
-    // v5.92 (Pass 78): 3.0s (180t) post-vault 60Hz [ANIM_REC] X-Ray in ACR_APS.log!
+    // v5.92 (Pass 78): 3.0s (180t) post-vault 60Hz [ANIM_REC] X-Ray in ACR_Erudito.log!
     // Catches EVERY live .Animation Record ID, blend slot, blend-stack ActionTransition, and secondary/overlay channel
     // change (even a 1-frame 16ms flash!) across vault -> landing -> 3 seconds of running forward.
     if (cur_st == 3u || g_st.vault_wide_finish_phase != 0u || g_st.vault_crouch_shuffle_style != 0u) {

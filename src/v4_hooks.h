@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// ACR_APS.asi (AC: Advanced Puppeteering System) - ASLR-Safe Hook Trampolines
+// ACR_Erudito.asi (Project Erudito) - ASLR-Safe Hook Trampolines
 // Ticket: T-056-parkour
 // Scope: 171 verified ASLR-safe hook sites + 29 verified read-only engine callees.
 // ============================================================================
@@ -1112,10 +1112,10 @@ static bool EmitAllHooksIntoCave(bool apply_exe_patches, uint32_t* out_site_coun
         g_asm.Jmp(g_base + 0x16FF32B + 9);
         WriteHookOrRecord(0x16FF32B, 9, stub);
     }
-    {   // H2 +0x16FF648 (CT dynamic3): v5.63/v5.76 Target-Only Bar-Swing Gate — bypass untargeted release skip ONLY
-        // when (allow_open_hang_eject_f == 1 OR swing_b_vault_f == 1 [Horse Flip Action 0x15 -> 0xC0001097!])
-        // with force_swing_f && swing_allow_release_f!
-        // Passive LT/RT flow, flicks without A, Force-Grab B, and Vaults stay safely on the bar if no target exists!
+    {   // H2 +0x16FF648 (CT dynamic3): v5.63/v5.76/v6.17 Target-Only Bar-Swing Gate + Pass 96F Stay-on-Bar Matrix Restore!
+        // Bypass untargeted release skip ONLY when (allow_open_hang_eject_f == 1 OR swing_b_vault_f == 1) with
+        // force_swing_f && swing_allow_release_f. Any path jumping to +0x16FF6A6 (stay on bar) immediately restores
+        // the saved un-twisted Entity WorldMatrix so Ezio NEVER half-rotates on a hang point!
         uintptr_t stub = g_asm.Cur();
         g_asm.Db(0x9C);   // pushfd
         size_t j_hf = g_asm.CmpByteAbs(&g_st.swing_b_vault_f, 1, 0x74);
@@ -1136,14 +1136,17 @@ static bool EmitAllHooksIntoCave(bool apply_exe_patches, uint32_t* out_site_coun
         g_asm.PatchRel8(j1);
         g_asm.PatchRel8(j2);
         g_asm.Db(0x9D);   // popfd (flags of the original test al,al)
-        g_asm.Jcc(0x84, g_base + 0x16FF6A6);                              // original je
+        g_asm.Db(0x0F); g_asm.Db(0x84); size_t j_stay = g_asm.pos; g_asm.Dd(0);  // original je -> stay_on_bar restore!
         g_asm.Emit("\x8b\x4d\xe8", 3);
         g_asm.Jmp(g_base + 0x16FF648 + 5);
+        g_asm.PatchRel32(j_stay);
+        g_asm.CallCDeclReg(reinterpret_cast<void*>(&RestoreSwingTempEntityMatrix), 0xFF);
+        g_asm.Jmp(g_base + 0x16FF6A6);
         WriteHookOrRecord(0x16FF648, 5, stub);
     }
-    {   // 143) v4.40/v5.15/v5.63/v5.76 H2b +0x16FF634 (6B: 80 7e 09 00 75 6c -> cmp byte [esi+9],0; jne +0x16FF6A6):
-        //      - Player + allow_open_hang_eject_f == 0 && swing_b_vault_f == 0 (passive LT/RT flow, Force-Grab, Vault):
-        //        skip untargeted open swing release cleanly (-> +0x16FF6A6 dtor, keep swinging safely on bar!).
+    {   // 143) v4.40/v5.15/v5.63/v5.76/v6.17 H2b +0x16FF634 (6B: 80 7e 09 00 75 6c -> cmp byte [esi+9],0; jne +0x16FF6A6):
+        //      - Any path jumping to +0x16FF6A6 (stay on bar) calls RestoreSwingTempEntityMatrix() BEFORE dtor so
+        //        Entity's live WorldMatrix returns to its exact un-twisted hang orientation before rendering!
         //      - Player + (allow_open_hang_eject_f == 1 OR swing_b_vault_f == 1 [Horse Flip Action 0x15!]) with
         //        force_swing_f && swing_allow_release_f: bypass [esi+9]!=0 -> +0x16FF63A release / Horse Flip!
         uintptr_t stub = g_asm.Cur();
@@ -1151,10 +1154,10 @@ static bool EmitAllHooksIntoCave(bool apply_exe_patches, uint32_t* out_site_coun
         g_asm.Db(0x50);   // push eax
         g_asm.Emit("\x8b\x46\x10", 3);                                    // mov eax, [esi + 0x10] (Human*)
         g_asm.Emit("\x85\xc0", 2);                                        // test eax, eax
-        size_t j_null = g_asm.EmitJccShort(0x74);                         // je orig_pop
+        g_asm.Db(0x0F); g_asm.Db(0x84); size_t j_null = g_asm.pos; g_asm.Dd(0);  // je orig_pop
         g_asm.Emit("\x8b\x40\x0c", 3);                                    // mov eax, [eax + 0x0C] (Entity*)
         g_asm.Emit("\x3b\x05", 2); g_asm.Ptr(&g_st.pEntity);              // cmp eax, [g_st.pEntity]
-        size_t j_npc = g_asm.EmitJccShort(0x75);                          // jne orig_pop
+        g_asm.Db(0x0F); g_asm.Db(0x85); size_t j_npc = g_asm.pos; g_asm.Dd(0);   // jne orig_pop
         size_t j_van = g_asm.CmpByteAbs(&g_st.v4_vanilla_target_f, 0, 0x75);
         size_t j_hf = g_asm.CmpByteAbs(&g_st.swing_b_vault_f, 1, 0x74);
         size_t j_no_open = g_asm.CmpByteAbs(&g_st.allow_open_hang_eject_f, 1, 0x75);
@@ -1173,17 +1176,21 @@ static bool EmitAllHooksIntoCave(bool apply_exe_patches, uint32_t* out_site_coun
         g_asm.PatchRel8(j_fg3);
         g_asm.Db(0x58);   // pop eax
         g_asm.Db(0x9D);   // popfd
-        g_asm.Jmp(g_base + 0x16FF6A6u);                                   // v5.63: NO target & no manual A/X/LB/Y -> clean dtor, stay on bar!
-        g_asm.PatchRel8(j_null);
-        g_asm.PatchRel8(j_npc);
+        g_asm.Db(0xE9); size_t j_stay1 = g_asm.pos; g_asm.Dd(0);          // stay on bar -> restore WorldMatrix -> +0x16FF6A6!
+        g_asm.PatchRel32(j_null);
+        g_asm.PatchRel32(j_npc);
         g_asm.PatchRel8(j_van);
         g_asm.PatchRel8(j1);
         g_asm.PatchRel8(j2);
         g_asm.Db(0x58);   // pop eax
         g_asm.Db(0x9D);   // popfd
         g_asm.Emit("\x80\x7e\x09\x00", 4);                                // original: cmp byte ptr [esi + 9], 0
-        g_asm.Jcc(0x85, g_base + 0x16FF6A6u);                             // original: jne +0x16FF6A6
+        g_asm.Db(0x0F); g_asm.Db(0x85); size_t j_stay2 = g_asm.pos; g_asm.Dd(0);  // original jne -> restore WorldMatrix -> +0x16FF6A6!
         g_asm.Jmp(g_base + 0x16FF634u + 6u);
+        g_asm.PatchRel32(j_stay1);
+        g_asm.PatchRel32(j_stay2);
+        g_asm.CallCDeclReg(reinterpret_cast<void*>(&RestoreSwingTempEntityMatrix), 0xFF);
+        g_asm.Jmp(g_base + 0x16FF6A6u);
         WriteHookOrRecord(0x16FF634u, 6, stub);
     }
     {   // H3 +0x16FF2E9 (CT dynamic4, v3.161/v5.61): >=SwingBackDeg or Y HorseFlip -> self_flip (Action 0x15);
@@ -1610,24 +1617,39 @@ static bool EmitAllHooksIntoCave(bool apply_exe_patches, uint32_t* out_site_coun
         WriteHookOrRecord(0x0688BA7, 6, stub);
     }
     {   // 22) #37 enhanced_direction @ +0x01E9098 (5B: 8b 48 08 85 c9)
+        // v6.17 (Pass 96D): For +0x16FF33C swing search/open-launch (ret_addr == +0x16FF341), writes our
+        // shoulder-clamped ResolveSwingAim2D vector DIRECTLY to Vec4* out_dir ([ebx+8]) and returns via
+        // +0x01E90AE WITHOUT mutating Entity's live WorldMatrix (eliminates half-rotation on the hang point!).
         uintptr_t stub = g_asm.Cur();
-        g_asm.CallCDeclTwoRegs(reinterpret_cast<void*>(&ApplyEnhancedDirectionHelper), 0x50, 0x51);
-        g_asm.Emit("\x8b\x48\x08\x85\xc9", 5);
+        g_asm.Db(0x9C);                                                   // pushfd
+        g_asm.Db(0x60);                                                   // pushad
+        g_asm.SaveAllXmm();
+        g_asm.Db(0x53);                                                   // push ebx (arg3 = frame_ebx)
+        g_asm.Db(0x50);                                                   // push eax (arg2 = ent_mat / Entity*)
+        g_asm.Db(0x51);                                                   // push ecx (arg1 = ent_ecx / Entity*)
+        g_asm.Call(reinterpret_cast<uintptr_t>(&ApplyEnhancedDirectionHelper));
+        g_asm.Emit("\x83\xC4\x0C", 3);                                    // add esp, 12
+        g_asm.RestoreAllXmm();                                            // preserves eax
+        g_asm.Emit("\x85\xC0", 2);                                        // test eax, eax
+        g_asm.Db(0x61);                                                   // popad (preserves EFLAGS!)
+        size_t s_orig = g_asm.EmitJccShort(0x74);                         // je orig_continue
+        g_asm.Db(0x9D);                                                   // popfd
+        g_asm.Emit("\x8B\x43\x08", 3);                                    // mov eax, [ebx + 8] (match vanilla return = out_dir)
+        g_asm.Jmp(g_base + 0x01E90AE);                                    // clean epilogue of Entity::GetForwardVector
+        g_asm.PatchRel8(s_orig);
+        g_asm.Db(0x9D);                                                   // popfd
+        g_asm.Emit("\x8b\x48\x08\x85\xc9", 5);                            // original: mov ecx, [eax+8]; test ecx, ecx
         g_asm.Jmp(g_base + 0x01E9098 + 5);
         WriteHookOrRecord(0x01E9098, 5, stub);
     }
     {   // 23) #37 enhanced_direction_2 @ +0x015FB7F (11B: 0f 29 00 0f 28 42 10 0f 29 40 10)
-        // v4.43: Also applies smooth 360-deg crouch yaw steering when crouch_steer_active==1 (zero new hooks!)
+        // v4.43 / v6.17 (Pass 96D): Applies smooth 360-deg crouch yaw steering when crouch_steer_active==1.
+        // Retired legacy swing_diag_f Entity::SetWorldMatrix freeze — swing aim now writes directly to [ebp-0xC0]
+        // in Hook #22 without ever twisting or freezing Ezio's hanging skeleton on the bar!
         uintptr_t stub = g_asm.Cur();
         g_asm.Db(0x9C);
         g_asm.Emit("\x3b\x0d", 2); g_asm.Ptr(&g_st.pEntity);
         g_asm.Db(0x0F); g_asm.Db(0x85); size_t s_ent = g_asm.pos; g_asm.Dd(0);  // jne rel32 -> orig
-        size_t s_dg  = g_asm.CmpByteAbs(&g_st.swing_diag_f, 1, 0x75);
-        size_t s_st  = g_asm.CmpByteAbs(&g_st.stick_pushed_f, 1, 0x75);
-        g_asm.Db(0x9D);
-        g_asm.Jmp(g_base + 0x015FB7F + 11);
-        g_asm.PatchRel8(s_dg);
-        g_asm.PatchRel8(s_st);
         size_t s_cs  = g_asm.CmpByteAbsRel32(&g_st.crouch_steer_active, 1, 0x85);  // jne rel32 -> orig
         g_asm.Db(0x9D);
         g_asm.CallCDeclTwoRegs(reinterpret_cast<void*>(&ApplyCrouchSteerMatHelper), 0x50, 0x51);
@@ -4575,6 +4597,126 @@ static bool EmitAllHooksIntoCave(bool apply_exe_patches, uint32_t* out_site_coun
         WriteHookOrRecord(0x05C913Fu, 9, stub);
     }
 
+    {   // 173) v6.19 (Pass 96M): AssassinTaskWallRun::Update Gate #3 @ +0x17012BB (7B: 80 b9 2a 20 00 00 00, 0 relocs)
+        //      Identical to Wall-Hang Gate #3 (#151/+0x16FEB3B & #152/+0x17005B5): ACR's HumanController (+0x133F76C)
+        //      latches [Human+0x202A]=1 for 0.300s (18 frames) after ANY ground A press/hold! When unarmed
+        //      (wall_eject_armed_f==0 in Parkour), flush stale [Human+0x202A]=0 before running orig `cmp [ecx+0x202a], 0`
+        //      so early ground A holds/taps running at a wall NEVER fire an involuntary 180-deg back-eject, while fresh
+        //      mid-wall-run A presses or off-wall stick flicks (wall_eject_armed_f==1) still interrupt immediately!
+        uintptr_t stub = g_asm.Cur();
+        size_t s_van = g_asm.CmpByteAbs(&g_st.v4_vanilla_target_f, 0, 0x75);  // jne orig (Roam/Combat/Chase untouched)
+        size_t s_arm = g_asm.CmpByteAbs(&g_st.wall_eject_armed_f, 0, 0x75);   // jne orig (armed -> run WallRunEject!)
+        g_asm.Emit("\x85\xc9", 2);                                            // test ecx, ecx (Human*)
+        size_t s_n1 = g_asm.EmitJccShort(0x74);                               // je orig
+        g_asm.Db(0x52);                                                       // push edx
+        g_asm.Emit("\x8b\x51\x0c", 3);                                        // mov edx, [ecx + 0x0C] (Entity*)
+        g_asm.Emit("\x85\xd2", 2);                                            // test edx, edx
+        size_t s_n2 = g_asm.EmitJccShort(0x74);                               // je pop_edx
+        g_asm.Db(0x3B); g_asm.Db(0x15); g_asm.Ptr(&g_st.pEntity);             // cmp edx, [g_st.pEntity]
+        size_t s_ne = g_asm.EmitJccShort(0x75);                               // jne pop_edx
+        g_asm.Emit("\xc6\x81\x2a\x20\x00\x00\x00", 7);                        // mov byte ptr [ecx + 0x202a], 0 (flush 0.300s bleed!)
+        g_asm.PatchRel8(s_n2);
+        g_asm.PatchRel8(s_ne);
+        g_asm.Db(0x5A);                                                       // pop edx
+        g_asm.PatchRel8(s_n1);
+        g_asm.PatchRel8(s_arm);
+        g_asm.PatchRel8(s_van);
+        g_asm.Emit("\x80\xb9\x2a\x20\x00\x00\x00", 7);                        // orig cmp byte ptr [ecx + 0x202a], 0
+        g_asm.Jmp(g_base + 0x17012BBu + 7u);
+        WriteHookOrRecord(0x17012BBu, 7, stub);
+    }
+
+    {   // 174) v6.23 (Pass 96Q): HumanLedge Substate [0x1064] CanAcceptCommand(cmd=1) @ +0x0669FBC (5B: e8 ef fb ff ff, 0 relocs)
+        //      True root owner of wall-catch settle eject lockout: HumanLedge::CanEjectNow (+0x0669BB0) rejects
+        //      cmd==1 whenever ActionItem->flags & 0x20 (Uninterruptible) is set on catch-impact clips (350-1066ms).
+        //      When vanilla returns 0 AND player explicitly armed a wall eject (wall_eject_armed_f==1) past physical
+        //      hand contact (85ms), override al=1 so AssassinTaskHang immediately fires LaunchWallEject (+0x066A930)
+        //      with Anvil's native 0.20s AROLLBROLL BlendIn (crisp hand-touch -> weight-shift -> instant eject!).
+        uintptr_t stub = g_asm.Cur();
+        g_asm.Call(g_base + 0x0669BB0u);                                      // orig HumanLedge::CanEjectNow(ecx=esi)
+        g_asm.Emit("\x84\xc0", 2);                                            // test al, al
+        g_asm.Db(0x0F); g_asm.Db(0x85); size_t s_ok = g_asm.pos; g_asm.Dd(0); // jnz rel32 done (vanilla already allows!)
+        g_asm.Db(0x9C);                                                       // pushfd
+        size_t s_van = g_asm.CmpByteAbsRel32(&g_st.v4_vanilla_target_f, 0, 0x85);  // jne rel32 popfd_done
+        size_t s_arm = g_asm.CmpByteAbsRel32(&g_st.wall_eject_armed_f, 0, 0x84);   // je  rel32 popfd_done
+        g_asm.Db(0x60);                                                       // pushad
+        g_asm.SaveAllXmm();
+        g_asm.Emit("\x6a\x00", 2);                                            // push 0 (ret_addr unused for [0x1064])
+        g_asm.Emit("\x6a\x00", 2);                                            // push 0 (is_climb_substate = 0)
+        g_asm.Db(0x56);                                                       // push esi (HumanLedge*)
+        g_asm.Call(reinterpret_cast<uintptr_t>(&CanEarlyBreakWallCatchSettleHelper));
+        g_asm.Emit("\x83\xc4\x0c", 3);                                        // add esp, 12
+        g_asm.RestoreAllXmm();
+        g_asm.Emit("\x85\xc0", 2);                                            // test eax, eax
+        g_asm.Db(0x61);                                                       // popad (preserves ZF!)
+        size_t s_no  = g_asm.EmitJccShort(0x74);                              // jz  popfd_done
+        g_asm.Db(0x9D);                                                       // popfd
+        g_asm.Emit("\xb0\x01", 2);                                            // mov al, 1 (break settle -> ALLOW EJECT!)
+        g_asm.Jmp(g_base + 0x0669FBCu + 5u);
+        g_asm.PatchRel32(s_van);
+        g_asm.PatchRel32(s_arm);
+        g_asm.PatchRel8(s_no);
+        g_asm.Db(0x9D);                                                       // popfd
+        g_asm.PatchRel32(s_ok);
+        g_asm.Jmp(g_base + 0x0669FBCu + 5u);
+        WriteHookOrRecord(0x0669FBCu, 5, stub);
+    }
+
+    {   // 175) v6.23 (Pass 96Q): HumanLedge Substate [0x1076] CanEjectDuringClimb @ +0x0662D00 (7B: 55 8b ec 51 8b 41 08, 0 relocs)
+        //      True root owner of intermediate grab-to-grab climb-step eject lockout: vanilla blocks cmd==1 until
+        //      remaining_time < 0.25s (485ms dead lock on 735ms climb steps!). Strictly whitelists the two cmd==1
+        //      callers (+0x0678048 / +0x0668A55, never cmd==0x12!) and allows breakout past 120ms hand contact!
+        uintptr_t stub = g_asm.Cur();
+        g_asm.Db(0x9C);                                                       // pushfd ([esp]=eflags, [esp+4]=ret_addr)
+        size_t s_van = g_asm.CmpByteAbsRel32(&g_st.v4_vanilla_target_f, 0, 0x85);  // jne rel32 orig_popfd
+        size_t s_arm = g_asm.CmpByteAbsRel32(&g_st.wall_eject_armed_f, 0, 0x84);   // je  rel32 orig_popfd
+        g_asm.Emit("\x8b\x44\x24\x04", 4);                                    // mov eax, [esp + 4] (caller ret_addr)
+        g_asm.Db(0x60);                                                       // pushad
+        g_asm.SaveAllXmm();
+        g_asm.Db(0x50);                                                       // push eax (ret_addr)
+        g_asm.Emit("\x6a\x01", 2);                                            // push 1 (is_climb_substate = 1)
+        g_asm.Db(0x51);                                                       // push ecx (HumanLedge*)
+        g_asm.Call(reinterpret_cast<uintptr_t>(&CanEarlyBreakWallCatchSettleHelper));
+        g_asm.Emit("\x83\xc4\x0c", 3);                                        // add esp, 12
+        g_asm.RestoreAllXmm();
+        g_asm.Emit("\x85\xc0", 2);                                            // test eax, eax
+        g_asm.Db(0x61);                                                       // popad (preserves ZF!)
+        size_t s_no  = g_asm.EmitJccShort(0x74);                              // jz  orig_popfd
+        g_asm.Db(0x9D);                                                       // popfd
+        g_asm.Emit("\xb0\x01\xc3", 3);                                        // mov al, 1; ret (__thiscall 0 args)
+        g_asm.PatchRel32(s_van);
+        g_asm.PatchRel32(s_arm);
+        g_asm.PatchRel8(s_no);
+        g_asm.Db(0x9D);                                                       // popfd
+        g_asm.Emit("\x55\x8b\xec\x51\x8b\x41\x08", 7);                        // orig push ebp; mov ebp,esp; push ecx; mov eax,[ecx+8]
+        g_asm.Jmp(g_base + 0x0662D00u + 7u);
+        WriteHookOrRecord(0x0662D00u, 7, stub);
+    }
+
+    {   // 176) v6.24 (Pass 96R): Heavy Feet-Dropping Drop-Grab Height Gate @ +0x0BBEB2D (9B: 0f 2f c8 0f 86 b2 00 00 00, 0 relocs)
+        //      Vanilla (+0x0BBEB25) compares drop_h (xmm0) against 2.50m (xmm1) and jumps to +0x0BBEBE8
+        //      (0x0121A8B1/0x516D52DC -> 0x0121B072 -> hangwallfree_wait 0x0106F2E9: drops feet loose off the wall
+        //      AND locks [Human+0x78]=1!). Raise player's threshold in Parkour/Flip/Vault to 5.50m (extreme ~2-story+
+        //      drops only) so normal 2.5-5.5m parkour drops plant feet cleanly on the wall (0x01271631/0x01271639)!
+        static const float kHeavyDropGrabMinH = 5.50f;
+        uintptr_t stub = g_asm.Cur();
+        g_asm.Db(0x9C);                                                       // pushfd
+        size_t s_van = g_asm.CmpByteAbs(&g_st.v4_vanilla_target_f, 0, 0x75);  // jne orig_popfd (Roam/Combat untouched)
+        g_asm.Db(0x50);                                                       // push eax
+        g_asm.Emit("\x8b\x85\x2c\xff\xff\xff", 6);                            // mov eax, [ebp - 0xD4] (Entity* @ +0x0BBE885!)
+        g_asm.Db(0x3B); g_asm.Db(0x05); g_asm.Ptr(&g_st.pEntity);             // cmp eax, [g_st.pEntity]
+        g_asm.Db(0x58);                                                       // pop eax (preserves EFLAGS!)
+        size_t s_ne  = g_asm.EmitJccShort(0x75);                              // jne orig_popfd (NPCs untouched)
+        g_asm.Emit("\xf3\x0f\x10\x0d", 4); g_asm.Ptr(&kHeavyDropGrabMinH);    // movss xmm1, [kHeavyDropGrabMinH] (5.50f!)
+        g_asm.PatchRel8(s_van);
+        g_asm.PatchRel8(s_ne);
+        g_asm.Db(0x9D);                                                       // popfd
+        g_asm.Emit("\x0f\x2f\xc8", 3);                                        // orig comiss xmm1, xmm0
+        g_asm.Jcc(0x86, g_base + 0x0BBEBE8u);                                 // orig jbe +0x0BBEBE8 (heavy drop-feet grab)
+        g_asm.Jmp(g_base + 0x0BBEB2Du + 9u);                                  // -> +0x0BBEB36 (clean feet-on-wall grab!)
+        WriteHookOrRecord(0x0BBEB2Du, 9, stub);
+    }
+
     if (out_site_count) *out_site_count = sites;
     return g_asm.ok;
 }
@@ -4893,8 +5035,18 @@ static bool VerifyAllHookSites() {
     CHECK_HOOK(0x17068FF, "8b 17 8b 42 30");
     CHECK_HOOK(0x1704C01, "8b 17 8b 42 30");
 
-    // v5.77 (Pass 69C): Single-Owner ASLR-safe 0-reloc 0-interior-branch HumanGround Turn Hook (total 172/172)
+    // v5.77 (Pass 69C): Single-Owner ASLR-safe 0-reloc 0-interior-branch HumanGround Turn Hook
     CHECK_HOOK(0x05C913F, "d9 9e 6c 09 00 00 83 c4 0c");
+
+    // v6.19 (Pass 96M): AssassinTaskWallRun::Update Gate #3 (+0x17012BB) — flush 0.300s ground [Human+0x202A] bleed
+    CHECK_HOOK(0x17012BB, "80 b9 2a 20 00 00 00");
+
+    // v6.23 (Pass 96Q): HumanLedge cmd==1 Wall-Catch Settle ([0x1064] +0x0669FBC) & Climb-Step ([0x1076] +0x0662D00)
+    CHECK_HOOK(0x0669FBC, "e8 ef fb ff ff");
+    CHECK_HOOK(0x0662D00, "55 8b ec 51 8b 41 08");
+
+    // v6.24 (Pass 96R): Heavy Feet-Dropping Drop-Grab Height Gate (+0x0BBEB2D, 2.50m -> 5.50m, total 176/176)
+    CHECK_HOOK(0x0BBEB2D, "0f 2f c8 0f 86 b2 00 00 00");
     return true;
 }
 

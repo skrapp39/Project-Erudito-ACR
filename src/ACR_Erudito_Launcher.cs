@@ -1,10 +1,10 @@
 // ============================================================================
-// ACR_APS_Launcher.cs — Standalone 1-Click Installer, Hotfix Manager & Launcher
-// Mod: AC: Advanced Puppeteering System (ACR_APS v6.16 — Phase 2)
+// ACR_Erudito_Launcher.cs — Standalone 1-Click Installer, Hotfix Manager & Launcher
+// Mod: Project Erudito (ACR_Erudito v6.17 — Phase 2)
 //
 // Features:
-//   - Modern custom-drawn dark Animus UI (4 pages: Install & Launch,
-//     Hotfixes (.acrhf), 31-key Player Settings, Controls & Guide)
+//   - Modern custom-drawn dark Animus UI (5 pages: Install & Launch,
+//     Hotfixes (.acrhf), Mods & Merge, 31-key Player Settings, Controls & Guide)
 //   - Zero external DLL dependencies (.NET Framework 4.x WinForms + pure C# LZO2A)
 //   - Zero process-injection APIs (Defender-clean pure file installer)
 //   - Full Phase-2 12-FID DataPC.forge direct patcher:
@@ -37,15 +37,15 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("AC: Advanced Puppeteering System Launcher")]
-[assembly: AssemblyDescription("1-Click Installer, Hotfix Manager & Settings for AC: Advanced Puppeteering System (ACR_APS)")]
+[assembly: AssemblyTitle("Project Erudito Launcher")]
+[assembly: AssemblyDescription("1-Click Installer, Hotfix Manager & Settings for Project Erudito (ACR_Erudito)")]
 [assembly: AssemblyCompany("skrapp39")]
-[assembly: AssemblyProduct("AC: Advanced Puppeteering System")]
+[assembly: AssemblyProduct("Project Erudito")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 skrapp39 (GNU GPLv3)")]
-[assembly: AssemblyVersion("6.16.0.0")]
-[assembly: AssemblyFileVersion("6.16.0.0")]
+[assembly: AssemblyVersion("6.17.0.0")]
+[assembly: AssemblyFileVersion("6.17.0.0")]
 
-namespace AcrApsLauncher
+namespace AcrEruditoLauncher
 {
     internal static class Program
     {
@@ -59,7 +59,8 @@ namespace AcrApsLauncher
             {
                 string cmd = args[0].ToLowerInvariant();
                 if (cmd == "--self-test" || cmd == "--self-test-uninstall" || cmd == "--info" ||
-                    cmd == "--apply-hotfix" || cmd == "--rollback-hotfix")
+                    cmd == "--apply-hotfix" || cmd == "--rollback-hotfix" ||
+                    cmd == "--import-mod" || cmd == "--apply-merge")
                 {
                     return RunHeadlessCli(args);
                 }
@@ -108,7 +109,7 @@ namespace AcrApsLauncher
                     form.Location = new Point(-32000, -32000);
                     form.ShowInTaskbar = false;
                     form.Show();
-                    for (int page = 0; page < 4; page++)
+                    for (int page = 0; page < 5; page++)
                     {
                         form.SelectPage(page);
                         form.PerformLayout();
@@ -221,6 +222,28 @@ namespace AcrApsLauncher
                     emit("HOTFIX_FORGE_TOUCHED=" + (res.ForgeRebuilt ? "1" : "0"));
                     emit("SELF_TEST_HOTFIX_ROLLBACK_PASS");
                 }
+                else if (cmd == "--import-mod")
+                {
+                    if (posArgs.Count < 2) throw new ArgumentException("Usage: --import-mod <gameDir> <fileOrFolder>");
+                    List<UserForgeModEntry> added = UserModManager.ImportFromPath(posArgs[0], posArgs[1], bundle, installCamera);
+                    for (int m = 0; m < added.Count; m++)
+                    {
+                        emit(string.Format(CultureInfo.InvariantCulture,
+                            "MOD_IMPORTED_FID=0x{0:X8} NAME={1} SUBS={2} APS_OVERLAP={3} APS_CONFLICTS={4}",
+                            added[m].Fid, added[m].TargetName, added[m].SubfileCount,
+                            added[m].ApsOverlapCount, added[m].ApsConflictCount));
+                    }
+                    emit("SELF_TEST_IMPORT_MOD_PASS");
+                }
+                else if (cmd == "--apply-merge")
+                {
+                    if (posArgs.Count < 1) throw new ArgumentException("Usage: --apply-merge <gameDir>");
+                    HotfixEngine.ApplyMergeNow(bundle, posArgs[0], installCamera, delegate(int pct, string status)
+                    {
+                        emit(string.Format(CultureInfo.InvariantCulture, "[{0,3}%] {1}", pct, status));
+                    });
+                    emit("SELF_TEST_APPLY_MERGE_PASS");
+                }
                 else if (cmd == "--self-test-uninstall")
                 {
                     if (posArgs.Count < 1) throw new ArgumentException("Missing <gameDir> for --self-test-uninstall");
@@ -283,7 +306,7 @@ namespace AcrApsLauncher
             Assembly asm = Assembly.GetExecutingAssembly();
             Stream resStream = null;
             string exeDir = Path.GetDirectoryName(asm.Location) ?? AppDomain.CurrentDomain.BaseDirectory;
-            string sidecarPath = Path.Combine(exeDir, "ACR_APS_Data.zip");
+            string sidecarPath = Path.Combine(exeDir, "ACR_Erudito_Data.zip");
             if (File.Exists(sidecarPath))
             {
                 resStream = new FileStream(sidecarPath, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -295,8 +318,8 @@ namespace AcrApsLauncher
             if (resStream == null)
             {
                 throw new InvalidOperationException(
-                    "Mod data package (ACR_APS_Data.zip) was not found next to ACR_APS_Launcher.exe.\n\n" +
-                    "Please extract ALL files from AC_Advanced_Puppeteering_System.zip into a folder first, then run ACR_APS_Launcher.exe.");
+                    "Mod data package (ACR_Erudito_Data.zip) was not found next to ACR_Erudito_Launcher.exe.\n\n" +
+                    "Please extract ALL files from Project_Erudito_ACR.zip into a folder first, then run ACR_Erudito_Launcher.exe.");
             }
 
             using (resStream)
@@ -306,7 +329,7 @@ namespace AcrApsLauncher
                 Dictionary<string, string> manifest = IniHelper.ParseFlatKeyValue(Encoding.UTF8.GetString(manifestBytes));
 
                 PayloadBundle b = new PayloadBundle(manifest);
-                b.ModName = GetVal(manifest, "ModName", "AC: Advanced Puppeteering System");
+                b.ModName = GetVal(manifest, "ModName", "Project Erudito");
                 b.Version = GetVal(manifest, "Version", "6.16");
                 b.BuildTag = GetVal(manifest, "BuildTag", "RELEASE");
                 b.Patch30Count = ParseInt(GetVal(manifest, "Count_patch30", "966"), 966);
@@ -314,16 +337,16 @@ namespace AcrApsLauncher
                 b.Patch29CamCount = ParseInt(GetVal(manifest, "Count_patch29_cam", "44"), 44);
                 b.PatchEzioCount = ParseInt(GetVal(manifest, "Count_patch_ezio", "6"), 6);
 
-                b.AsiBytes = ReadZipEntry(zip, "ACR_APS.asi");
-                b.IniBytes = ReadZipEntry(zip, "ACR_APS.ini");
+                b.AsiBytes = ReadZipEntry(zip, "ACR_Erudito.asi");
+                b.IniBytes = ReadZipEntry(zip, "ACR_Erudito.ini");
                 b.Dinput8Bytes = ReadZipEntry(zip, "dinput8.dll");
                 b.Patch30Bytes = ReadZipEntry(zip, "patch_30.bin");
                 b.Patch29LocoBytes = ReadZipEntry(zip, "patch_29_loco.bin");
                 b.Patch29CamBytes = ReadZipEntry(zip, "patch_29_cam.bin");
                 b.PatchEzioBytes = ReadZipEntry(zip, "patch_ezio_6.bin");
 
-                CryptoUtil.VerifySha256("ACR_APS.asi", b.AsiBytes, b.ExpectedSha256("asi"));
-                CryptoUtil.VerifySha256("ACR_APS.ini", b.IniBytes, b.ExpectedSha256("ini"));
+                CryptoUtil.VerifySha256("ACR_Erudito.asi", b.AsiBytes, b.ExpectedSha256("asi"));
+                CryptoUtil.VerifySha256("ACR_Erudito.ini", b.IniBytes, b.ExpectedSha256("ini"));
                 CryptoUtil.VerifySha256("dinput8.dll", b.Dinput8Bytes, b.ExpectedSha256("dinput8"));
                 CryptoUtil.VerifySha256("patch_30.bin", b.Patch30Bytes, b.ExpectedSha256("patch30"));
                 CryptoUtil.VerifySha256("patch_29_loco.bin", b.Patch29LocoBytes, b.ExpectedSha256("patch29_loco"));
@@ -455,7 +478,7 @@ namespace AcrApsLauncher
             {
                 string dir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "ACR_APS");
+                    "ACR_Erudito");
                 return Path.Combine(dir, "launcher_state.txt");
             }
         }
@@ -722,7 +745,8 @@ namespace AcrApsLauncher
             string scriptsDir = Path.Combine(r.GameDir, "scripts");
             r.HasModAsi = File.Exists(Path.Combine(scriptsDir, ModInstaller.ASI_FILENAME));
             r.HasModIni = File.Exists(Path.Combine(scriptsDir, ModInstaller.INI_FILENAME));
-            r.HasLegacyUnityAsi = File.Exists(Path.Combine(scriptsDir, "ACR_UnityParkour.asi"));
+            r.HasLegacyUnityAsi = File.Exists(Path.Combine(scriptsDir, "ACR_UnityParkour.asi"))
+                || File.Exists(Path.Combine(scriptsDir, "ACR_APS.asi"));
             r.HasBaseCache = HotfixEngine.HasValidBaseCache(r.GameDir);
             r.HasModernFixes = File.Exists(Path.Combine(scriptsDir, "ModernFixes.asi"));
             r.IsSteamInstall = r.GameDir.IndexOf("steamapps", StringComparison.OrdinalIgnoreCase) >= 0
@@ -768,6 +792,9 @@ namespace AcrApsLauncher
         public const uint FID_GAME_BOOTSTRAP = 0x00000800u;
         public const uint FID_GAME_FIX = 0x00000837u;
         public const uint FID_SHARED_EZIO_OUTFITS = 0xFFFFFFFFu;
+        public const uint OID_GROUND_CAM_9403 = 0x0DF2275Eu;
+        private const string VANILLA_CAM9403_RAW_SHA256 = "45BFC2D8C99FB67C1896359A0860D1C8B9D9FD1F3B4391E3C3A0683F101CFAD0";
+        private const string ERUDITO_CAM9403_RAW_SHA256 = "A5E3FF71E2E008C09A4251E3621E41F5EA30BBA56791C341946B30E8FFCD4591";
         private const int RAW_HDR_SIZE = 0x1B8;
         private const int ALIGN_BYTES = 0x8000;
         private const int MAX_CHUNK_SIZE = 0x8000;
@@ -797,6 +824,207 @@ namespace AcrApsLauncher
             public ulong DataOffset;
             public uint Fid;
             public uint DataSize;
+        }
+
+        public sealed class ForgeSlotInfo
+        {
+            public uint Fid;
+            public string Name;
+            public ulong DataOffset;
+            public uint DataSize;
+        }
+
+        public static Dictionary<uint, ForgeSlotInfo> ReadAllForgeSlots(string forgePath)
+        {
+            Dictionary<uint, ForgeSlotInfo> result = new Dictionary<uint, ForgeSlotInfo>();
+            using (FileStream fs = new FileStream(forgePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (BinaryReader br = new BinaryReader(fs))
+            {
+                fs.Seek(0, SeekOrigin.Begin);
+                byte[] magic = br.ReadBytes(9);
+                if (Encoding.ASCII.GetString(magic) != "scimitar\0")
+                    throw new InvalidDataException("DataPC.forge is not a valid Scimitar archive");
+                uint ver = br.ReadUInt32();
+                if (ver != 25u)
+                    throw new InvalidDataException("Unsupported Scimitar archive version: " + ver);
+                ulong off1 = br.ReadUInt64();
+                fs.Seek((long)off1 + 0x20L, SeekOrigin.Begin);
+                ulong blkOff = br.ReadUInt64();
+
+                while (blkOff != 0xFFFFFFFFFFFFFFFFul && blkOff > 0 && (long)blkOff < fs.Length)
+                {
+                    fs.Seek((long)blkOff, SeekOrigin.Begin);
+                    uint cnt = br.ReadUInt32();
+                    br.ReadUInt32();
+                    ulong idxOff = br.ReadUInt64();
+                    ulong nextBlk = br.ReadUInt64();
+                    br.ReadUInt32();
+                    br.ReadUInt32();
+                    ulong ntOff = br.ReadUInt64();
+
+                    fs.Seek((long)idxOff, SeekOrigin.Begin);
+                    byte[] idxBytes = ReadExact(fs, (int)(cnt * 16u));
+                    fs.Seek((long)ntOff, SeekOrigin.Begin);
+                    byte[] ntBytes = ReadExact(fs, (int)(cnt * 0xBCu));
+
+                    for (uint i = 0; i < cnt; i++)
+                    {
+                        int offB = (int)(i * 16u);
+                        ulong eOff = BitConverter.ToUInt64(idxBytes, offB);
+                        uint eFid = BitConverter.ToUInt32(idxBytes, offB + 8);
+                        uint eSz = BitConverter.ToUInt32(idxBytes, offB + 12);
+                        if (eSz == 0) continue;
+
+                        int ntBase = (int)(i * 0xBCu) + 0x2C;
+                        int nameEnd = ntBase;
+                        int nameMax = Math.Min(ntBase + 128, ntBytes.Length);
+                        while (nameEnd < nameMax && ntBytes[nameEnd] != 0) nameEnd++;
+                        string nm = Encoding.ASCII.GetString(ntBytes, ntBase, nameEnd - ntBase);
+
+                        ForgeSlotInfo info = new ForgeSlotInfo();
+                        info.Fid = eFid;
+                        info.Name = nm;
+                        info.DataOffset = eOff;
+                        info.DataSize = eSz;
+                        result[eFid] = info;
+                    }
+                    blkOff = nextBlk;
+                }
+            }
+            return result;
+        }
+
+        public static byte[] StripOptionalFiledataHeader(byte[] raw)
+        {
+            if (raw != null && raw.Length > RAW_HDR_SIZE + 20 &&
+                Encoding.ASCII.GetString(raw, 0, 8) == "FILEDATA")
+            {
+                byte[] body = new byte[raw.Length - RAW_HDR_SIZE];
+                Buffer.BlockCopy(raw, RAW_HDR_SIZE, body, 0, body.Length);
+                return body;
+            }
+            return raw;
+        }
+
+        public static byte[] ExtractRawPayloadAfterSubfileName(byte[] subChunk)
+        {
+            if (subChunk == null || subChunk.Length < 12) return new byte[0];
+            uint nlen = BitConverter.ToUInt32(subChunk, 8);
+            long start = 12L + nlen;
+            if (start > subChunk.Length) return subChunk;
+            byte[] raw = new byte[subChunk.Length - (int)start];
+            Buffer.BlockCopy(subChunk, (int)start, raw, 0, raw.Length);
+            return raw;
+        }
+
+        public static byte[] ReadAnvilBlockRangeSelective(byte[] buf, int blockPos, int startByte, int length)
+        {
+            if (blockPos + 17 > buf.Length)
+                throw new InvalidDataException("Anvil block header truncated at offset 0x" + blockPos.ToString("X", CultureInfo.InvariantCulture));
+            ushort nChunks = BitConverter.ToUInt16(buf, blockPos + 15);
+            int tblOff = blockPos + 17;
+            int cur = tblOff + nChunks * 4;
+            if (cur > buf.Length)
+                throw new InvalidDataException("Anvil chunk table truncated");
+
+            byte[] result = new byte[length];
+            int dstPos = 0;
+            int endByte = startByte + length;
+            int uOff = 0;
+            for (int i = 0; i < nChunks; i++)
+            {
+                int u = BitConverter.ToUInt16(buf, tblOff + i * 4);
+                int cs = BitConverter.ToUInt16(buf, tblOff + i * 4 + 2);
+                if (uOff + u > startByte && uOff < endByte)
+                {
+                    if (cur + 4 + cs > buf.Length)
+                        throw new InvalidDataException("Anvil chunk truncated at chunk " + i);
+                    byte[] plain;
+                    if (cs == u)
+                    {
+                        plain = new byte[u];
+                        Buffer.BlockCopy(buf, cur + 4, plain, 0, u);
+                    }
+                    else
+                    {
+                        plain = Lzo2aDecompress(buf, cur + 4, cs, u);
+                    }
+                    int s0 = Math.Max(0, startByte - uOff);
+                    int s1 = Math.Min(u, endByte - uOff);
+                    Buffer.BlockCopy(plain, s0, result, dstPos, s1 - s0);
+                    dstPos += (s1 - s0);
+                    if (dstPos >= length) break;
+                }
+                uOff += u;
+                cur += 4 + cs;
+            }
+            return result;
+        }
+
+        public static Dictionary<uint, byte[]> ReadSpecificSubfilePayloads(string forgePath, uint fid, HashSet<uint> wantedOids)
+        {
+            Dictionary<uint, byte[]> res = new Dictionary<uint, byte[]>();
+            if (wantedOids == null || wantedOids.Count == 0 || !File.Exists(forgePath)) return res;
+            using (FileStream fs = new FileStream(forgePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                ForgeSlot slot = FindForgeSlot(fs, fid);
+                fs.Seek((long)slot.DataOffset + RAW_HDR_SIZE, SeekOrigin.Begin);
+                byte[] body = ReadExact(fs, (int)slot.DataSize);
+                int end1;
+                byte[] idxBuf = DecompressAnvilBlock(body, 4, out end1);
+                ushort nSub = BitConverter.ToUInt16(idxBuf, 0);
+                int pos = 0;
+                for (int i = 0; i < nSub; i++)
+                {
+                    int recOff = 2 + i * 10;
+                    uint oid = BitConverter.ToUInt32(idxBuf, recOff);
+                    uint esz = BitConverter.ToUInt32(idxBuf, recOff + 4);
+                    if (wantedOids.Contains(oid))
+                    {
+                        res[oid] = ReadAnvilBlockRangeSelective(body, end1, pos, (int)esz);
+                    }
+                    pos += (int)esz;
+                }
+            }
+            return res;
+        }
+
+        public static byte[] DecompressAnvilBlockPublic(byte[] buf, int startPos, out int endPos)
+        {
+            return DecompressAnvilBlock(buf, startPos, out endPos);
+        }
+
+        public static bool EntryHasAnvilToolkitSignature(string forgePath, uint fid, out string note)
+        {
+            note = null;
+            try
+            {
+                using (FileStream fs = new FileStream(forgePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    ForgeSlot slot = FindForgeSlot(fs, fid);
+                    if (slot.DataSize < 32u) return false;
+                    fs.Seek((long)slot.DataOffset + RAW_HDR_SIZE, SeekOrigin.Begin);
+                    byte[] head = ReadExact(fs, 20);
+                    bool nonStdMagic = !BytesEqualAt(head, 4, ANVIL_MAGIC);
+                    int tailLen = (int)Math.Min(256u, slot.DataSize);
+                    fs.Seek((long)slot.DataOffset + RAW_HDR_SIZE + (long)slot.DataSize - tailLen, SeekOrigin.Begin);
+                    byte[] tail = ReadExact(fs, tailLen);
+                    string tailTxt = Encoding.ASCII.GetString(tail);
+                    int idx = tailTxt.IndexOf("AnvilToolkit", StringComparison.OrdinalIgnoreCase);
+                    if (idx >= 0)
+                    {
+                        note = "AnvilToolkit repacked";
+                        return true;
+                    }
+                    if (nonStdMagic)
+                    {
+                        note = "Custom/obfuscated Forge block";
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
         }
 
         public static bool IsValidScimitarV25(string path)
@@ -940,7 +1168,18 @@ namespace AcrApsLauncher
 
         private static byte[] DecompressAnvilBlock(byte[] buf, int startPos, out int endPos)
         {
-            if (startPos + 17 > buf.Length || !BytesEqualAt(buf, startPos, ANVIL_MAGIC))
+            if (startPos + 17 > buf.Length)
+                throw new InvalidDataException("Anvil block header truncated at offset 0x" + startPos.ToString("X", CultureInfo.InvariantCulture));
+
+            // Support both standard Ubisoft/Erudito blocks (ANVIL_MAGIC + strict Adler32) AND
+            // AnvilToolkit 1.2.8 repacked/obfuscated mod blocks (custom 8-byte header, zeroed/unupdated chunk checksums,
+            // validated structurally via v==1, c==2, b1==0x8000, b2==0x8000 + exact LZO2A decoded length).
+            bool standardMagic = BytesEqualAt(buf, startPos, ANVIL_MAGIC);
+            ushort blockVer = BitConverter.ToUInt16(buf, startPos + 8);
+            byte blockComp = buf[startPos + 10];
+            ushort blockB1 = BitConverter.ToUInt16(buf, startPos + 11);
+            ushort blockB2 = BitConverter.ToUInt16(buf, startPos + 13);
+            if (!standardMagic && !(blockVer == 1 && blockComp == 2 && blockB1 == 0x8000 && blockB2 == 0x8000))
                 throw new InvalidDataException("Invalid Anvil block magic at offset 0x" + startPos.ToString("X", CultureInfo.InvariantCulture));
 
             ushort nChunks = BitConverter.ToUInt16(buf, startPos + 15);
@@ -968,13 +1207,19 @@ namespace AcrApsLauncher
                 if (cur + 4 + cs > buf.Length)
                     throw new InvalidDataException("Anvil chunk data truncated at chunk " + i);
 
-                uint storedAdler = BitConverter.ToUInt32(buf, cur);
-                uint actualAdler = Adler32Zero(buf, cur + 4, cs);
-                if (storedAdler != actualAdler)
+                if (standardMagic)
                 {
-                    throw new InvalidDataException(string.Format(CultureInfo.InvariantCulture,
-                        "Anvil chunk {0} Adler32 mismatch (stored 0x{1:X8}, actual 0x{2:X8})",
-                        i, storedAdler, actualAdler));
+                    uint storedAdler = BitConverter.ToUInt32(buf, cur);
+                    if (storedAdler != 0u)
+                    {
+                        uint actualAdler = Adler32Zero(buf, cur + 4, cs);
+                        if (storedAdler != actualAdler)
+                        {
+                            throw new InvalidDataException(string.Format(CultureInfo.InvariantCulture,
+                                "Anvil chunk {0} Adler32 mismatch (stored 0x{1:X8}, actual 0x{2:X8})",
+                                i, storedAdler, actualAdler));
+                        }
+                    }
                 }
 
                 if (cs == u)
@@ -1230,14 +1475,78 @@ namespace AcrApsLauncher
             throw new InvalidDataException("Could not find entry FID 0x" + targetFid.ToString("X8", CultureInfo.InvariantCulture) + " in DataPC.forge");
         }
 
+        public static bool InspectGroundCam9403(string forgePath, out string camKind, out float recommendedNeutralDeg, out string summary)
+        {
+            camKind = "UNKNOWN";
+            recommendedNeutralDeg = -5.0f;
+            summary = "Camera 9403: Unable to inspect DataPC.forge";
+            try
+            {
+                if (string.IsNullOrEmpty(forgePath) || !File.Exists(forgePath) || !IsValidScimitarV25(forgePath))
+                    return false;
+                HashSet<uint> want = new HashSet<uint>();
+                want.Add(OID_GROUND_CAM_9403);
+                Dictionary<uint, byte[]> subs = ReadSpecificSubfilePayloads(forgePath, FID_GAME_BOOTSTRAP, want);
+                byte[] chunk;
+                if (!subs.TryGetValue(OID_GROUND_CAM_9403, out chunk) || chunk == null || chunk.Length < 64)
+                    return false;
+                byte[] raw = ExtractRawPayloadAfterSubfileName(chunk);
+                if (raw == null || raw.Length < 64)
+                    return false;
+                string h = CryptoUtil.Sha256Hex(raw);
+                if (string.Equals(h, VANILLA_CAM9403_RAW_SHA256, StringComparison.OrdinalIgnoreCase))
+                {
+                    camKind = "VANILLA";
+                    recommendedNeutralDeg = -11.4f;
+                    summary = "Vanilla ACR Camera 9403 (auto CamNeutralDeg = -11.4 deg)";
+                    return true;
+                }
+                if (string.Equals(h, ERUDITO_CAM9403_RAW_SHA256, StringComparison.OrdinalIgnoreCase))
+                {
+                    camKind = "ERUDITO";
+                    recommendedNeutralDeg = -5.0f;
+                    summary = "Project Erudito Camera 9403 (CamNeutralDeg = -5.0 deg)";
+                    return true;
+                }
+                camKind = "EXTERNAL";
+                float est = -8.0f;
+                if (raw.Length >= 0x16BA)
+                {
+                    float tilt = BitConverter.ToSingle(raw, 0x12EE);
+                    float botDeg = BitConverter.ToSingle(raw, 0x168F);
+                    float topDeg = BitConverter.ToSingle(raw, 0x16B5);
+                    if (!float.IsNaN(tilt) && !float.IsInfinity(tilt) && tilt >= 0.05f && tilt <= 0.95f &&
+                        !float.IsNaN(botDeg) && !float.IsInfinity(botDeg) && botDeg >= -85.0f && botDeg <= 0.0f &&
+                        !float.IsNaN(topDeg) && !float.IsInfinity(topDeg) && topDeg >= 10.0f && topDeg <= 89.0f)
+                    {
+                        est = -(botDeg + tilt * (topDeg - botDeg));
+                    }
+                }
+                if (est < -14.0f) est = -14.0f;
+                if (est > 4.0f) est = 4.0f;
+                recommendedNeutralDeg = (float)Math.Round(est, 1);
+                summary = string.Format(CultureInfo.InvariantCulture,
+                    "EXTERNAL Camera Mod detected in DataPC.forge (auto-scaled CamNeutralDeg = {0:F1} deg)",
+                    recommendedNeutralDeg);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private static int PatchForgeEntry(
             FileStream fs,
             uint targetFid,
             Dictionary<uint, PatchItem> patchMap,
+            string userModDataPath,
             string label,
             Action<string> log)
         {
-            if (patchMap == null || patchMap.Count == 0) return 0;
+            bool hasApsPatches = (patchMap != null && patchMap.Count > 0);
+            bool hasUserMod = (!string.IsNullOrEmpty(userModDataPath) && File.Exists(userModDataPath));
+            if (!hasApsPatches && !hasUserMod) return 0;
 
             ForgeSlot slot = FindForgeSlot(fs, targetFid);
 
@@ -1246,7 +1555,15 @@ namespace AcrApsLauncher
             if (Encoding.ASCII.GetString(rawHdr, 0, 8) != "FILEDATA")
                 throw new InvalidDataException("Unexpected RawDataHeader magic for " + label);
 
-            byte[] oldBody = ReadExact(fs, (int)slot.DataSize);
+            byte[] oldBody;
+            if (hasUserMod)
+            {
+                oldBody = StripOptionalFiledataHeader(File.ReadAllBytes(userModDataPath));
+            }
+            else
+            {
+                oldBody = ReadExact(fs, (int)slot.DataSize);
+            }
             if (oldBody.Length < 20)
                 throw new InvalidDataException("Truncated entry body for " + label);
 
@@ -1285,7 +1602,7 @@ namespace AcrApsLauncher
                 oldSizes[i] = esz;
                 oldFlags[i] = fl;
                 PatchItem rep;
-                if (patchMap.TryGetValue(oid, out rep))
+                if (hasApsPatches && patchMap.TryGetValue(oid, out rep))
                 {
                     newPayLen += rep.ChunkBytes.Length;
                     matchedCount++;
@@ -1298,10 +1615,10 @@ namespace AcrApsLauncher
             }
             if (oldPos != payBuf.Length)
                 throw new InvalidDataException("Payload length mismatch while reading " + label);
-            if (matchedCount != patchMap.Count)
+            if (hasApsPatches && matchedCount != patchMap.Count)
             {
                 throw new InvalidDataException(string.Format(CultureInfo.InvariantCulture,
-                    "{0}: matched {1}/{2} patch subfiles -- DataPC.forge may be incompatible.",
+                    "{0}: matched {1}/{2} patch subfiles -- DataPC.forge or merged .data mod may be incompatible.",
                     label, matchedCount, patchMap.Count));
             }
 
@@ -1314,7 +1631,7 @@ namespace AcrApsLauncher
                 uint oid = oids[i];
                 uint esz = oldSizes[i];
                 PatchItem rep;
-                if (patchMap.TryGetValue(oid, out rep))
+                if (hasApsPatches && patchMap.TryGetValue(oid, out rep))
                 {
                     Buffer.BlockCopy(rep.ChunkBytes, 0, newPayBuf, newPos, rep.ChunkBytes.Length);
                     WriteU32(newIdxBuf, recOff, oid);
@@ -1374,8 +1691,8 @@ namespace AcrApsLauncher
             if (log != null)
             {
                 log(string.Format(CultureInfo.InvariantCulture,
-                    "Patched {0} (FID 0x{1:X4}): {2}/{3} subfiles -> {4:N0} B @ 0x{5:X}",
-                    label, targetFid, matchedCount, nSub, newBodySize, newOff));
+                    "{0} {1} (FID 0x{2:X8}): {3}/{4} Erudito OIDs -> {5:N0} B @ 0x{6:X}",
+                    hasUserMod ? "Merged user mod +" : "Patched", label, targetFid, matchedCount, nSub, newBodySize, newOff));
             }
             return matchedCount;
         }
@@ -1385,6 +1702,7 @@ namespace AcrApsLauncher
             Dictionary<uint, Dictionary<uint, PatchItem>> fidMaps,
             Action<int, string> progress)
         {
+            Dictionary<uint, string> userMods = UserModManager.GetEnabledUserModMap(gameDir);
             string forgePath = Path.Combine(gameDir, "DataPC.forge");
             string backupPath = Path.Combine(gameDir, BACKUP_FILENAME);
             string backupTmp = backupPath + ".tmp";
@@ -1415,12 +1733,18 @@ namespace AcrApsLauncher
             for (int i = 0; i < EZIO_OUTFIT_FIDS.Length; i++)
             {
                 uint ef = EZIO_OUTFIT_FIDS[i];
-                if (fidMaps.ContainsKey(ef) && fidMaps[ef].Count > 0) orderedFids.Add(ef);
+                if ((fidMaps.ContainsKey(ef) && fidMaps[ef].Count > 0) || userMods.ContainsKey(ef))
+                    orderedFids.Add(ef);
             }
             foreach (KeyValuePair<uint, Dictionary<uint, PatchItem>> kv in fidMaps)
             {
                 if (kv.Value.Count > 0 && !orderedFids.Contains(kv.Key))
                     orderedFids.Add(kv.Key);
+            }
+            foreach (KeyValuePair<uint, string> um in userMods)
+            {
+                if (!orderedFids.Contains(um.Key))
+                    orderedFids.Add(um.Key);
             }
 
             string backupSha = "";
@@ -1435,20 +1759,29 @@ namespace AcrApsLauncher
                     for (int idx = 0; idx < orderedFids.Count; idx++)
                     {
                         uint fid = orderedFids[idx];
-                        Dictionary<uint, PatchItem> map = fidMaps[fid];
+                        Dictionary<uint, PatchItem> map = null;
+                        fidMaps.TryGetValue(fid, out map);
+                        string userModPath = null;
+                        userMods.TryGetValue(fid, out userModPath);
                         string label = DescribeFid(fid);
                         int pct = 62 + (int)(29.0 * idx / total);
-                        bool verbose = (fid == FID_GAME_FIX || fid == FID_GAME_BOOTSTRAP || idx == 2);
-                        if (verbose)
+                        bool verbose = (fid == FID_GAME_FIX || fid == FID_GAME_BOOTSTRAP || idx == 2 || !string.IsNullOrEmpty(userModPath));
+                        if (!string.IsNullOrEmpty(userModPath))
                         {
                             progress(pct, string.Format(CultureInfo.InvariantCulture,
-                                "Patching {0} ({1} subfiles)...", label, map.Count));
+                                "Merging user mod into {0} ({1} Erudito OIDs overlaid)...",
+                                label, map != null ? map.Count : 0));
+                        }
+                        else if (verbose)
+                        {
+                            progress(pct, string.Format(CultureInfo.InvariantCulture,
+                                "Patching {0} ({1} subfiles)...", label, map != null ? map.Count : 0));
                         }
                         else if (idx == orderedFids.Count - 1)
                         {
                             progress(pct, "Patching remaining Ezio/Altair outfit packages (10/10)...");
                         }
-                        PatchForgeEntry(fs, fid, map, label, verbose ? delegate(string msg) { progress(pct + 2, msg); } : (Action<string>)null);
+                        PatchForgeEntry(fs, fid, map, userModPath, label, verbose ? delegate(string msg) { progress(pct + 2, msg); } : (Action<string>)null);
                     }
                     fs.Flush(true);
                 }
@@ -1703,7 +2036,7 @@ namespace AcrApsLauncher
 
     internal static class HotfixEngine
     {
-        public const string HOTFIX_ROOT_DIR = "aps_hotfix";
+        public const string HOTFIX_ROOT_DIR = "erudito_hotfix";
 
         public static string GetHotfixRoot(string gameDir)
         {
@@ -1829,7 +2162,7 @@ namespace AcrApsLauncher
             string scriptsDir = Path.Combine(gameDir, "scripts");
             string receiptPath = Path.Combine(scriptsDir, ModInstaller.INSTALL_MANIFEST_NAME);
             if (!File.Exists(receiptPath) || !HasValidBaseCache(gameDir))
-                throw new InvalidOperationException("Install the base AC: Advanced Puppeteering System mod first before applying hotfixes.");
+                throw new InvalidOperationException("Install the base Project Erudito mod first before applying hotfixes.");
 
             Dictionary<string, string> receipt = IniHelper.ParseFlatKeyValue(File.ReadAllText(receiptPath, Encoding.UTF8));
             string baseVer = GetVal(receipt, "BaseVersion", GetVal(receipt, "Version", "6.16"));
@@ -1877,12 +2210,12 @@ namespace AcrApsLauncher
 
             if (pkg.HasAsi)
             {
-                progress(25, "Updating ACR_APS.asi...");
+                progress(25, "Updating ACR_Erudito.asi...");
                 File.WriteAllBytes(Path.Combine(scriptsDir, ModInstaller.ASI_FILENAME), pkg.AsiBytes);
             }
             if (pkg.HasIniTemplate)
             {
-                progress(32, "Merging updated ACR_APS.ini template (preserving custom settings)...");
+                progress(32, "Merging updated ACR_Erudito.ini template (preserving custom settings)...");
                 string iniPath = Path.Combine(scriptsDir, ModInstaller.INI_FILENAME);
                 Dictionary<string, string> existingVals = IniHelper.ReadAllKeys(iniPath);
                 string merged = IniHelper.ApplyValuesToTemplate(Encoding.UTF8.GetString(pkg.IniBytes), existingVals);
@@ -1943,7 +2276,7 @@ namespace AcrApsLauncher
             List<AppliedHotfixInfo> remaining = ListAppliedHotfixes(gameDir);
             string newActiveVer = remaining.Count > 0 ? remaining[remaining.Count - 1].TargetVersion : baseVer;
 
-            // Restore effective ACR_APS.asi from remaining stack or base cache
+            // Restore effective ACR_Erudito.asi from remaining stack or base cache
             byte[] effAsi = null;
             for (int i = remaining.Count - 1; i >= 0; i--)
             {
@@ -1957,12 +2290,12 @@ namespace AcrApsLauncher
             {
                 effAsi = File.ReadAllBytes(Path.Combine(GetBaseCacheDir(gameDir), ModInstaller.ASI_FILENAME));
             }
-            progress(25, "Restoring ACR_APS.asi -> v" + newActiveVer + "...");
+            progress(25, "Restoring ACR_Erudito.asi -> v" + newActiveVer + "...");
             File.WriteAllBytes(Path.Combine(scriptsDir, ModInstaller.ASI_FILENAME), effAsi);
 
             if (top.HasIniTemplate)
             {
-                progress(32, "Restoring previous ACR_APS.ini template (preserving custom settings)...");
+                progress(32, "Restoring previous ACR_Erudito.ini template (preserving custom settings)...");
                 byte[] effIni = null;
                 for (int i = remaining.Count - 1; i >= 0; i--)
                 {
@@ -2027,6 +2360,37 @@ namespace AcrApsLauncher
             ForgePatcher.PatchDataPcForgeMulti(gameDir, fidMaps, progress);
         }
 
+        public static void ApplyMergeNow(PayloadBundle bundle, string gameDir, bool installCameraPack, Action<int, string> progress)
+        {
+            if (string.IsNullOrEmpty(gameDir) || !Directory.Exists(gameDir))
+                throw new DirectoryNotFoundException("Game directory does not exist: " + gameDir);
+            if (AcrDetector.IsGameRunning())
+                throw new InvalidOperationException("ACRSP.exe is currently running! Close the game before applying mod merges.");
+
+            string scriptsDir = Path.Combine(gameDir, "scripts");
+            string receiptPath = Path.Combine(scriptsDir, ModInstaller.INSTALL_MANIFEST_NAME);
+            if (File.Exists(receiptPath) && HasValidBaseCache(gameDir))
+            {
+                progress(10, "Updating merge configuration & rebuilding DataPC.forge cleanly...");
+                Dictionary<string, string> m = IniHelper.ParseFlatKeyValue(File.ReadAllText(receiptPath, Encoding.UTF8));
+                m["CameraPack"] = installCameraPack ? "1" : "0";
+                m["UpdatedAtUtc"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+                StringBuilder sb = new StringBuilder();
+                foreach (KeyValuePair<string, string> kv in m)
+                {
+                    sb.Append(kv.Key).Append('=').Append(kv.Value).Append("\r\n");
+                }
+                IniHelper.WriteCrlfUtf8(receiptPath, sb.ToString());
+                RebuildForgeFromBaseAndStack(gameDir, installCameraPack, progress);
+                string camMsg = ModInstaller.SyncCameraNeutralPitchIni(gameDir, installCameraPack);
+                progress(100, "Mod merge complete! " + camMsg);
+            }
+            else
+            {
+                ModInstaller.Install(bundle, gameDir, installCameraPack, true, progress);
+            }
+        }
+
         private static string GetVal(Dictionary<string, string> m, string key, string fallback)
         {
             string v;
@@ -2035,14 +2399,417 @@ namespace AcrApsLauncher
     }
 
     // ========================================================================
+    // Personal Mods & OID-Level Forge Merge Manager (Local to GAME/ Folder)
+    //   - Auto-detects co-installed scripts/*.asi & pre-installed Forge mods
+    //   - Imports Nexus/AnvilToolkit .data mods (including obfuscated v1.2.8!)
+    //   - Layers Backup -> Active User .data Mods -> Erudito Base + Hotfix Stack
+    //   - Strictly local inside GAME/scripts/erudito_hotfix/user_mods/ (never leaks)
+    // ========================================================================
+    internal sealed class UserForgeModEntry
+    {
+        public string Id;
+        public bool Enabled;
+        public uint Fid;
+        public string TargetName;
+        public string FileName;
+        public int SubfileCount;
+        public int ApsOverlapCount;
+        public int ApsConflictCount;
+        public string DisplayName;
+    }
+
+    internal sealed class ModScanSummary
+    {
+        public List<string> OtherAsiFiles = new List<string>();
+        public List<string> DetectedForgeNotes = new List<string>();
+        public List<string> ConflictWarnings = new List<string>();
+        public List<UserForgeModEntry> UserMods = new List<UserForgeModEntry>();
+        public bool ExternalCameraDetected;
+        public string CameraKind = "UNKNOWN";
+        public string CameraSummary = "";
+        public float RecommendedCamNeutralDeg = -5.0f;
+    }
+
+    internal static class UserModManager
+    {
+        private const string MANIFEST_NAME = "user_mods.ini";
+
+        public static string GetUserModsDir(string gameDir)
+        {
+            return Path.Combine(HotfixEngine.GetHotfixRoot(gameDir), "user_mods");
+        }
+
+        public static string GetManifestPath(string gameDir)
+        {
+            return Path.Combine(GetUserModsDir(gameDir), MANIFEST_NAME);
+        }
+
+        public static List<UserForgeModEntry> ListMods(string gameDir)
+        {
+            List<UserForgeModEntry> list = new List<UserForgeModEntry>();
+            if (string.IsNullOrEmpty(gameDir)) return list;
+            string mpath = GetManifestPath(gameDir);
+            if (!File.Exists(mpath)) return list;
+
+            string udir = GetUserModsDir(gameDir);
+            string[] lines = File.ReadAllLines(mpath, Encoding.UTF8);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string ln = lines[i].Trim();
+                if (ln.Length == 0 || ln.StartsWith(";", StringComparison.Ordinal) || ln.StartsWith("#", StringComparison.Ordinal))
+                    continue;
+                string[] parts = ln.Split('|');
+                if (parts.Length < 9) continue;
+                uint fid;
+                if (!uint.TryParse(parts[2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out fid)) continue;
+                string fn = parts[4];
+                if (!File.Exists(Path.Combine(udir, fn))) continue;
+
+                int subCnt = 0, ovCnt = 0, cfCnt = 0;
+                int.TryParse(parts[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out subCnt);
+                int.TryParse(parts[6], NumberStyles.Integer, CultureInfo.InvariantCulture, out ovCnt);
+                int.TryParse(parts[7], NumberStyles.Integer, CultureInfo.InvariantCulture, out cfCnt);
+
+                UserForgeModEntry e = new UserForgeModEntry();
+                e.Id = parts[0];
+                e.Enabled = (parts[1] == "1");
+                e.Fid = fid;
+                e.TargetName = parts[3];
+                e.FileName = fn;
+                e.SubfileCount = subCnt;
+                e.ApsOverlapCount = ovCnt;
+                e.ApsConflictCount = cfCnt;
+                e.DisplayName = parts[8];
+                list.Add(e);
+            }
+            return list;
+        }
+
+        public static void SaveMods(string gameDir, List<UserForgeModEntry> list)
+        {
+            string udir = GetUserModsDir(gameDir);
+            Directory.CreateDirectory(udir);
+            StringBuilder sb = new StringBuilder();
+            sb.Append("; Local Project Erudito merged Forge mods (auto-preserved across hotfixes)\r\n");
+            for (int i = 0; i < list.Count; i++)
+            {
+                UserForgeModEntry e = list[i];
+                string safeDisp = (e.DisplayName ?? e.TargetName ?? "Mod").Replace("|", "-").Replace("\r", "").Replace("\n", "");
+                string safeTarget = (e.TargetName ?? "").Replace("|", "-");
+                sb.AppendFormat(CultureInfo.InvariantCulture,
+                    "{0}|{1}|{2:X8}|{3}|{4}|{5}|{6}|{7}|{8}\r\n",
+                    e.Id, e.Enabled ? "1" : "0", e.Fid, safeTarget, e.FileName,
+                    e.SubfileCount, e.ApsOverlapCount, e.ApsConflictCount, safeDisp);
+            }
+            IniHelper.WriteCrlfUtf8(GetManifestPath(gameDir), sb.ToString());
+        }
+
+        public static Dictionary<uint, string> GetEnabledUserModMap(string gameDir)
+        {
+            Dictionary<uint, string> map = new Dictionary<uint, string>();
+            List<UserForgeModEntry> list = ListMods(gameDir);
+            string udir = GetUserModsDir(gameDir);
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (!list[i].Enabled) continue;
+                string full = Path.Combine(udir, list[i].FileName);
+                if (File.Exists(full))
+                {
+                    map[list[i].Fid] = full;
+                }
+            }
+            return map;
+        }
+
+        public static void SetModEnabled(string gameDir, string id, bool enabled)
+        {
+            List<UserForgeModEntry> list = ListMods(gameDir);
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (string.Equals(list[i].Id, id, StringComparison.OrdinalIgnoreCase))
+                {
+                    list[i].Enabled = enabled;
+                    break;
+                }
+            }
+            SaveMods(gameDir, list);
+        }
+
+        public static void RemoveMod(string gameDir, string id)
+        {
+            List<UserForgeModEntry> list = ListMods(gameDir);
+            string udir = GetUserModsDir(gameDir);
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(list[i].Id, id, StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        string fp = Path.Combine(udir, list[i].FileName);
+                        if (File.Exists(fp)) File.Delete(fp);
+                    }
+                    catch { }
+                    list.RemoveAt(i);
+                }
+            }
+            SaveMods(gameDir, list);
+        }
+
+        public static List<UserForgeModEntry> ImportFromPath(
+            string gameDir,
+            string fileOrFolderPath,
+            PayloadBundle bundle,
+            bool installCameraPack)
+        {
+            if (string.IsNullOrEmpty(gameDir) || !Directory.Exists(gameDir))
+                throw new DirectoryNotFoundException("Select a valid ACR game folder first.");
+            string backupPath = Path.Combine(gameDir, ForgePatcher.BACKUP_FILENAME);
+            string baseForgePath = File.Exists(backupPath) ? backupPath : Path.Combine(gameDir, "DataPC.forge");
+            if (!File.Exists(baseForgePath))
+                throw new FileNotFoundException("DataPC.forge not found in game folder.", baseForgePath);
+
+            List<string> dataFiles = new List<string>();
+            string defaultLabel = null;
+            if (File.Exists(fileOrFolderPath))
+            {
+                if (!fileOrFolderPath.EndsWith(".data", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Please select an AnvilToolkit .data file or mod folder containing .data files.");
+                dataFiles.Add(fileOrFolderPath);
+                DirectoryInfo parent = Directory.GetParent(fileOrFolderPath);
+                if (parent != null && string.Equals(parent.Name, "DataPC.forge", StringComparison.OrdinalIgnoreCase) && parent.Parent != null)
+                    defaultLabel = parent.Parent.Name;
+                else
+                    defaultLabel = Path.GetFileNameWithoutExtension(fileOrFolderPath);
+            }
+            else if (Directory.Exists(fileOrFolderPath))
+            {
+                defaultLabel = new DirectoryInfo(fileOrFolderPath).Name;
+                string[] found = Directory.GetFiles(fileOrFolderPath, "*.data", SearchOption.AllDirectories);
+                Array.Sort(found, StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < found.Length; i++) dataFiles.Add(found[i]);
+            }
+            else
+            {
+                throw new FileNotFoundException("Mod path not found: " + fileOrFolderPath);
+            }
+
+            if (dataFiles.Count == 0)
+                throw new InvalidDataException("No .data files found in: " + fileOrFolderPath);
+
+            Dictionary<uint, ForgePatcher.ForgeSlotInfo> slots = ForgePatcher.ReadAllForgeSlots(baseForgePath);
+            Dictionary<uint, Dictionary<uint, PatchItem>> apsMaps = ForgePatcher.BuildBaseFidMaps(
+                bundle.Patch30Bytes, bundle.Patch29LocoBytes, bundle.Patch29CamBytes, bundle.PatchEzioBytes, installCameraPack);
+
+            List<UserForgeModEntry> existing = ListMods(gameDir);
+            List<UserForgeModEntry> imported = new List<UserForgeModEntry>();
+            string udir = GetUserModsDir(gameDir);
+            Directory.CreateDirectory(udir);
+
+            for (int f = 0; f < dataFiles.Count; f++)
+            {
+                string srcPath = dataFiles[f];
+                byte[] rawBody = ForgePatcher.StripOptionalFiledataHeader(File.ReadAllBytes(srcPath));
+                if (rawBody.Length < 24)
+                    throw new InvalidDataException("File is too small to be a valid ACR Forge .data package: " + Path.GetFileName(srcPath));
+
+                int end1;
+                byte[] idxBuf = ForgePatcher.DecompressAnvilBlockPublic(rawBody, 4, out end1);
+                ushort nSub = BitConverter.ToUInt16(idxBuf, 0);
+                if (nSub == 0 || 2 + nSub * 10 > idxBuf.Length)
+                    throw new InvalidDataException("Invalid subfile index inside " + Path.GetFileName(srcPath));
+
+                uint sub0Oid = BitConverter.ToUInt32(idxBuf, 2);
+                ForgePatcher.ForgeSlotInfo matchedSlot = null;
+                if (!slots.TryGetValue(sub0Oid, out matchedSlot))
+                {
+                    string stem = Path.GetFileNameWithoutExtension(srcPath);
+                    int sep = stem.IndexOf("_-_", StringComparison.Ordinal);
+                    string stripped = (sep >= 0 && sep + 3 < stem.Length) ? stem.Substring(sep + 3) : stem;
+                    foreach (KeyValuePair<uint, ForgePatcher.ForgeSlotInfo> kv in slots)
+                    {
+                        if (string.Equals(kv.Value.Name, stripped, StringComparison.OrdinalIgnoreCase))
+                        {
+                            matchedSlot = kv.Value;
+                            break;
+                        }
+                    }
+                }
+                if (matchedSlot == null)
+                {
+                    throw new InvalidDataException(string.Format(CultureInfo.InvariantCulture,
+                        "Could not match '{0}' (subfile #0 OID 0x{1:X8}) to any package in DataPC.forge.",
+                        Path.GetFileName(srcPath), sub0Oid));
+                }
+
+                Dictionary<uint, PatchItem> apsMap = null;
+                apsMaps.TryGetValue(matchedSlot.Fid, out apsMap);
+                int overlapCount = 0;
+                int conflictCount = 0;
+
+                if (apsMap != null && apsMap.Count > 0)
+                {
+                    Dictionary<uint, int> oidOff = new Dictionary<uint, int>();
+                    Dictionary<uint, int> oidSz = new Dictionary<uint, int>();
+                    int pos = 0;
+                    for (int i = 0; i < nSub; i++)
+                    {
+                        int recOff = 2 + i * 10;
+                        uint oid = BitConverter.ToUInt32(idxBuf, recOff);
+                        uint esz = BitConverter.ToUInt32(idxBuf, recOff + 4);
+                        if (apsMap.ContainsKey(oid))
+                        {
+                            oidOff[oid] = pos;
+                            oidSz[oid] = (int)esz;
+                        }
+                        pos += (int)esz;
+                    }
+                    overlapCount = oidOff.Count;
+                    if (overlapCount != apsMap.Count)
+                    {
+                        throw new InvalidDataException(string.Format(CultureInfo.InvariantCulture,
+                            "Mod '{0}' targets {1} (FID 0x{2:X8}) but only contains {3}/{4} required Erudito animation OIDs.",
+                            Path.GetFileName(srcPath), matchedSlot.Name, matchedSlot.Fid, overlapCount, apsMap.Count));
+                    }
+
+                    // Fast selective chunk read: compare raw payload of ONLY the overlapping OIDs vs vanilla/backup!
+                    HashSet<uint> checkSet = new HashSet<uint>(oidOff.Keys);
+                    Dictionary<uint, byte[]> baseSubs = ForgePatcher.ReadSpecificSubfilePayloads(baseForgePath, matchedSlot.Fid, checkSet);
+                    foreach (KeyValuePair<uint, int> kv in oidOff)
+                    {
+                        byte[] baseChunk;
+                        if (!baseSubs.TryGetValue(kv.Key, out baseChunk)) continue;
+                        byte[] modChunk = ForgePatcher.ReadAnvilBlockRangeSelective(rawBody, end1, kv.Value, oidSz[kv.Key]);
+                        byte[] baseRaw = ForgePatcher.ExtractRawPayloadAfterSubfileName(baseChunk);
+                        byte[] modRaw = ForgePatcher.ExtractRawPayloadAfterSubfileName(modChunk);
+                        if (baseRaw.Length != modRaw.Length)
+                        {
+                            conflictCount++;
+                        }
+                        else
+                        {
+                            for (int b = 0; b < baseRaw.Length; b++)
+                            {
+                                if (baseRaw[b] != modRaw[b]) { conflictCount++; break; }
+                            }
+                        }
+                    }
+                }
+
+                string cleanLabel = (dataFiles.Count == 1 && !string.IsNullOrEmpty(defaultLabel))
+                    ? defaultLabel
+                    : (defaultLabel + " / " + matchedSlot.Name);
+                string modId = string.Format(CultureInfo.InvariantCulture, "fid_{0:X8}", matchedSlot.Fid);
+                string localFile = modId + ".data";
+                File.Copy(srcPath, Path.Combine(udir, localFile), true);
+
+                UserForgeModEntry entry = new UserForgeModEntry();
+                entry.Id = modId;
+                entry.Enabled = true;
+                entry.Fid = matchedSlot.Fid;
+                entry.TargetName = matchedSlot.Name;
+                entry.FileName = localFile;
+                entry.SubfileCount = nSub;
+                entry.ApsOverlapCount = overlapCount;
+                entry.ApsConflictCount = conflictCount;
+                entry.DisplayName = cleanLabel;
+
+                bool replaced = false;
+                for (int k = 0; k < existing.Count; k++)
+                {
+                    if (existing[k].Fid == entry.Fid)
+                    {
+                        existing[k] = entry;
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) existing.Add(entry);
+                imported.Add(entry);
+            }
+
+            SaveMods(gameDir, existing);
+            return imported;
+        }
+
+        public static ModScanSummary ScanEnvironment(string gameDir)
+        {
+            ModScanSummary sum = new ModScanSummary();
+            if (string.IsNullOrEmpty(gameDir) || !Directory.Exists(gameDir)) return sum;
+
+            string scriptsDir = Path.Combine(gameDir, "scripts");
+            if (Directory.Exists(scriptsDir))
+            {
+                string[] asis = Directory.GetFiles(scriptsDir, "*.asi");
+                Array.Sort(asis, StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < asis.Length; i++)
+                {
+                    string fn = Path.GetFileName(asis[i]);
+                    if (string.Equals(fn, ModInstaller.ASI_FILENAME, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(fn, "ACR_UnityParkour.asi", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(fn, "ACR_APS.asi", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    sum.OtherAsiFiles.Add(fn);
+                    string low = fn.ToLowerInvariant();
+                    if (low.Contains("cam") || low.Contains("fov"))
+                    {
+                        sum.ExternalCameraDetected = true;
+                        sum.ConflictWarnings.Add("External Camera/FOV ASI detected ('" + fn + "') — keep 'Preserve External Camera Mod' ON if it adjusts framing.");
+                    }
+                    if (low.Contains("parkour") || low.Contains("definitive"))
+                    {
+                        sum.ConflictWarnings.Add("CAUTION: Competing parkour ASI detected ('" + fn + "') — remove it to prevent hook conflicts/crashes with ACR_Erudito.asi!");
+                    }
+                }
+            }
+
+            string backupPath = Path.Combine(gameDir, ForgePatcher.BACKUP_FILENAME);
+            string probeForge = File.Exists(backupPath) ? backupPath : Path.Combine(gameDir, "DataPC.forge");
+            if (File.Exists(probeForge) && ForgePatcher.IsValidScimitarV25(probeForge))
+            {
+                string camKind, camSum;
+                float camNeutral;
+                if (ForgePatcher.InspectGroundCam9403(probeForge, out camKind, out camNeutral, out camSum))
+                {
+                    sum.CameraKind = camKind;
+                    sum.RecommendedCamNeutralDeg = camNeutral;
+                    sum.CameraSummary = camSum;
+                    if (camKind == "EXTERNAL")
+                        sum.ExternalCameraDetected = true;
+                }
+                uint[] watchFids = new uint[2 + ForgePatcher.EZIO_OUTFIT_FIDS.Length];
+                watchFids[0] = ForgePatcher.FID_GAME_BOOTSTRAP;
+                watchFids[1] = ForgePatcher.FID_GAME_FIX;
+                Array.Copy(ForgePatcher.EZIO_OUTFIT_FIDS, 0, watchFids, 2, ForgePatcher.EZIO_OUTFIT_FIDS.Length);
+                for (int i = 0; i < watchFids.Length; i++)
+                {
+                    string note;
+                    if (ForgePatcher.EntryHasAnvilToolkitSignature(probeForge, watchFids[i], out note))
+                    {
+                        sum.DetectedForgeNotes.Add(string.Format(CultureInfo.InvariantCulture,
+                            "FID 0x{0:X8} ({1}) in {2} — preserved automatically at OID level",
+                            watchFids[i], note, File.Exists(backupPath) ? "backup base" : "DataPC.forge"));
+                        if (watchFids[i] == ForgePatcher.FID_GAME_FIX)
+                        {
+                            sum.ConflictWarnings.Add("CAUTION: Pre-installed FID 30 (Game Fix) mod detected — Erudito overwrites its 966 parkour/flip/vault OIDs (competing animation packs cannot auto-merge yet).");
+                        }
+                    }
+                }
+            }
+
+            sum.UserMods = ListMods(gameDir);
+            return sum;
+        }
+    }
+
+    // ========================================================================
     // Full Mod Installer / Uninstaller Orchestrator
     // ========================================================================
     internal static class ModInstaller
     {
-        public const string ASI_FILENAME = "ACR_APS.asi";
-        public const string INI_FILENAME = "ACR_APS.ini";
-        public const string LOG_FILENAME = "ACR_APS.log";
-        public const string INSTALL_MANIFEST_NAME = "ACR_APS_Install.txt";
+        public const string ASI_FILENAME = "ACR_Erudito.asi";
+        public const string INI_FILENAME = "ACR_Erudito.ini";
+        public const string LOG_FILENAME = "ACR_Erudito.log";
+        public const string INSTALL_MANIFEST_NAME = "ACR_Erudito_Install.txt";
 
         public static bool CanWriteToDirectory(string dir)
         {
@@ -2057,6 +2824,41 @@ namespace AcrApsLauncher
             {
                 return false;
             }
+        }
+
+        public static string SyncCameraNeutralPitchIni(string gameDir, bool installCameraPack)
+        {
+            float targetDeg = -5.0f;
+            string note = "Erudito Camera 9403 (CamNeutralDeg = -5.0)";
+            if (!installCameraPack)
+            {
+                string camKind, camSum;
+                float estDeg;
+                string activeForge = Path.Combine(gameDir, "DataPC.forge");
+                if (ForgePatcher.InspectGroundCam9403(activeForge, out camKind, out estDeg, out camSum))
+                {
+                    targetDeg = estDeg;
+                    note = camSum;
+                }
+                else
+                {
+                    targetDeg = -11.4f;
+                    note = "Vanilla/External Camera fallback (CamNeutralDeg = -11.4)";
+                }
+            }
+            if (targetDeg < -14.0f) targetDeg = -14.0f;
+            if (targetDeg > 4.0f) targetDeg = 4.0f;
+
+            string iniPath = Path.Combine(Path.Combine(gameDir, "scripts"), INI_FILENAME);
+            if (File.Exists(iniPath))
+            {
+                string curText = File.ReadAllText(iniPath, Encoding.UTF8);
+                Dictionary<string, string> ov = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                ov["CamNeutralDeg"] = targetDeg.ToString("0.0", CultureInfo.InvariantCulture);
+                string updated = IniHelper.ApplyValuesToTemplate(curText, ov);
+                IniHelper.WriteCrlfUtf8(iniPath, updated);
+            }
+            return note;
         }
 
         public static void Install(
@@ -2102,8 +2904,11 @@ namespace AcrApsLauncher
 
             bool installedDinput8ByUs = false;
             string manifestPath = Path.Combine(scriptsDir, INSTALL_MANIFEST_NAME);
+            string legacyApsManifestPath = Path.Combine(scriptsDir, "ACR_APS_Install.txt");
             string legacyManifestPath = Path.Combine(scriptsDir, "ACR_UnityParkour_Install.txt");
-            string checkManifest = File.Exists(manifestPath) ? manifestPath : (File.Exists(legacyManifestPath) ? legacyManifestPath : null);
+            string checkManifest = File.Exists(manifestPath) ? manifestPath
+                : (File.Exists(legacyApsManifestPath) ? legacyApsManifestPath
+                : (File.Exists(legacyManifestPath) ? legacyManifestPath : null));
             if (checkManifest != null)
             {
                 try
@@ -2116,13 +2921,17 @@ namespace AcrApsLauncher
                 catch { }
             }
 
-            // Upgrade safety: remove any legacy ACR_UnityParkour.* files to guarantee zero double-load!
+            // Upgrade safety: remove any legacy ACR_UnityParkour.* / ACR_APS.* files to guarantee zero double-load!
             string[] legacyFiles = new[]
             {
                 "ACR_UnityParkour.asi",
                 "ACR_UnityParkour.ini",
                 "ACR_UnityParkour.log",
-                "ACR_UnityParkour_Install.txt"
+                "ACR_UnityParkour_Install.txt",
+                "ACR_APS.asi",
+                "ACR_APS.ini",
+                "ACR_APS.log",
+                "ACR_APS_Install.txt"
             };
             bool removedLegacy = false;
             for (int i = 0; i < legacyFiles.Length; i++)
@@ -2136,7 +2945,26 @@ namespace AcrApsLauncher
             }
             if (removedLegacy)
             {
-                progress(4, "Removed legacy ACR_UnityParkour files to prevent ASI double-load.");
+                progress(4, "Removed legacy ACR_UnityParkour / ACR_APS files to prevent ASI double-load.");
+            }
+
+            // Upgrade safety: migrate any personal outfit/model mods from legacy scripts/aps_hotfix/user_mods/
+            string legacyHfRoot = Path.Combine(scriptsDir, "aps_hotfix");
+            string legacyUserMods = Path.Combine(legacyHfRoot, "user_mods");
+            string newUserMods = UserModManager.GetUserModsDir(gameDir);
+            if (Directory.Exists(legacyUserMods) && !Directory.Exists(newUserMods))
+            {
+                try
+                {
+                    Directory.CreateDirectory(HotfixEngine.GetHotfixRoot(gameDir));
+                    Directory.Move(legacyUserMods, newUserMods);
+                    progress(5, "Migrated personal user_mods/ from legacy ACR_APS folder.");
+                }
+                catch { }
+            }
+            if (Directory.Exists(legacyHfRoot))
+            {
+                try { Directory.Delete(legacyHfRoot, true); } catch { }
             }
 
             string dinputPath = Path.Combine(gameDir, "dinput8.dll");
@@ -2179,6 +3007,7 @@ namespace AcrApsLauncher
                 installCameraPack);
 
             string backupSha = ForgePatcher.PatchDataPcForgeMulti(gameDir, fidMaps, progress);
+            string camSyncNote = SyncCameraNeutralPitchIni(gameDir, installCameraPack);
 
             progress(98, "Writing install receipt...");
             StringBuilder mf = new StringBuilder();
@@ -2194,7 +3023,7 @@ namespace AcrApsLauncher
             IniHelper.WriteCrlfUtf8(manifestPath, mf.ToString());
 
             AcrDetector.SaveLastGameDir(gameDir);
-            progress(100, "Install complete! AC: Advanced Puppeteering System v" + bundle.Version + " [" + bundle.BuildTag + "] is ready.");
+            progress(100, "Install complete! Project Erudito v" + bundle.Version + " [" + bundle.BuildTag + "] ready (" + camSyncNote + ").");
         }
 
         public static void UpdateReceiptHotfixState(string receiptPath, string activeVersion, List<AppliedHotfixInfo> stack)
@@ -2240,13 +3069,17 @@ namespace AcrApsLauncher
 
             ForgePatcher.RestoreVanillaForge(gameDir, progress);
 
-            progress(85, "Removing ACR_APS mod files & hotfix cache from scripts/...");
+            progress(85, "Removing ACR_Erudito mod files & hotfix cache from scripts/...");
             string[] modFiles = new[]
             {
                 ASI_FILENAME,
                 INI_FILENAME,
                 LOG_FILENAME,
                 INSTALL_MANIFEST_NAME,
+                "ACR_APS.asi",
+                "ACR_APS.ini",
+                "ACR_APS.log",
+                "ACR_APS_Install.txt",
                 "ACR_UnityParkour.asi",
                 "ACR_UnityParkour.ini",
                 "ACR_UnityParkour.log",
@@ -2262,6 +3095,11 @@ namespace AcrApsLauncher
             if (Directory.Exists(hfDir))
             {
                 Directory.Delete(hfDir, true);
+            }
+            string legacyHfDir = Path.Combine(scriptsDir, "aps_hotfix");
+            if (Directory.Exists(legacyHfDir))
+            {
+                Directory.Delete(legacyHfDir, true);
             }
 
             bool otherAsiExists = false;
@@ -3041,7 +3879,23 @@ namespace AcrApsLauncher
         private Label _lblHfProgressPct;
         private ModernProgressBar _hfProgressBar;
 
-        // Page 2: Player Settings (31 keys)
+        // Page 2: Mods & Merge (.data / .asi compatibility)
+        private TextBox _txtDetectedMods;
+        private ModernToggle _tglPreserveExtCam;
+        private bool _syncingCamToggle;
+        private string _autoCamAppliedForDir = "";
+        private ModernButton _btnRescanMods;
+        private ListBox _lstUserMods;
+        private ModernButton _btnAddModFile;
+        private ModernButton _btnAddModFolder;
+        private ModernButton _btnToggleMod;
+        private ModernButton _btnRemoveMod;
+        private ModernButton _btnApplyMerge;
+        private Label _lblModProgressText;
+        private Label _lblModProgressPct;
+        private ModernProgressBar _modProgressBar;
+
+        // Page 3: Player Settings (31 keys)
         private readonly Dictionary<string, Control> _settingControls = new Dictionary<string, Control>(StringComparer.OrdinalIgnoreCase);
         private Label _lblSettingsStatus;
 
@@ -3071,7 +3925,7 @@ namespace AcrApsLauncher
             {
                 MessageBox.Show(
                     "Failed to load mod data package:\n\n" + ex.Message,
-                    "AC: Advanced Puppeteering System -- Setup Error",
+                    "Project Erudito -- Setup Error",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 throw;
             }
@@ -3163,7 +4017,10 @@ namespace AcrApsLauncher
             if (e.Data.GetDataPresent(DataFormats.FileDrop))
             {
                 string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
-                if (files != null && files.Length == 1 && files[0].EndsWith(".acrhf", StringComparison.OrdinalIgnoreCase))
+                if (files != null && files.Length == 1 &&
+                    (files[0].EndsWith(".acrhf", StringComparison.OrdinalIgnoreCase) ||
+                     files[0].EndsWith(".data", StringComparison.OrdinalIgnoreCase) ||
+                     Directory.Exists(files[0])))
                 {
                     e.Effect = DragDropEffects.Copy;
                     return;
@@ -3176,10 +4033,18 @@ namespace AcrApsLauncher
         {
             if (_busy) return;
             string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
-            if (files != null && files.Length == 1 && files[0].EndsWith(".acrhf", StringComparison.OrdinalIgnoreCase))
+            if (files != null && files.Length == 1)
             {
-                SelectPage(1);
-                PromptAndApplyHotfix(files[0]);
+                if (files[0].EndsWith(".acrhf", StringComparison.OrdinalIgnoreCase))
+                {
+                    SelectPage(1);
+                    PromptAndApplyHotfix(files[0]);
+                }
+                else if (files[0].EndsWith(".data", StringComparison.OrdinalIgnoreCase) || Directory.Exists(files[0]))
+                {
+                    SelectPage(2);
+                    ImportUserModFromUi(files[0]);
+                }
             }
         }
 
@@ -3226,7 +4091,7 @@ namespace AcrApsLauncher
             };
 
             Label lblWinTitle = MakeLabel(
-                "ASSASSIN'S CREED REVELATIONS  \u2014  AC: ADVANCED PUPPETEERING SYSTEM",
+                "ASSASSIN'S CREED REVELATIONS  \u2014  PROJECT ERUDITO",
                 new Font("Segoe UI Semibold", 8.0f),
                 Theme.TextMuted, 16, 10, true);
             lblWinTitle.MouseDown += BeginWindowDrag;
@@ -3276,15 +4141,16 @@ namespace AcrApsLauncher
             logo.Location = new Point(16, 18);
             sidebar.Controls.Add(logo);
 
-            sidebar.Controls.Add(MakeLabel("ACR : APS", new Font("Segoe UI", 11.0f, FontStyle.Bold), Theme.TextPrimary, 58, 16, true));
+            sidebar.Controls.Add(MakeLabel("ERUDITO", new Font("Segoe UI", 11.0f, FontStyle.Bold), Theme.TextPrimary, 58, 16, true));
             sidebar.Controls.Add(MakeLabel("v" + _bundle.Version + "  \u2022  " + _bundle.BuildTag, new Font("Segoe UI Semibold", 8.2f), Theme.Gold, 59, 37, true));
             sidebar.Controls.Add(MakeLabel("NAVIGATION", new Font("Segoe UI Semibold", 7.4f), Theme.TextMuted, 18, 76, true));
 
-            _navBtns = new SidebarNavButton[4];
-            _navBtns[0] = MakeNavBtn("Install & Launch", "Base patch, backup & play", "\u25B6", 98, 0);
-            _navBtns[1] = MakeNavBtn("Hotfixes (.acrhf)", "Fast updates & rollback", "\u26A1", 150, 1);
-            _navBtns[2] = MakeNavBtn("Player Settings", "31 live INI options", "\u2699", 202, 2);
-            _navBtns[3] = MakeNavBtn("Controls & Guide", "5-layer layout & tips", "\u2605", 254, 3);
+            _navBtns = new SidebarNavButton[5];
+            _navBtns[0] = MakeNavBtn("Install & Launch", "Base patch, backup & play", "\u25B6", 94, 0);
+            _navBtns[1] = MakeNavBtn("Hotfixes (.acrhf)", "Fast updates & rollback", "\u26A1", 142, 1);
+            _navBtns[2] = MakeNavBtn("Mods & Merge", "Outfits, .data & .asi", "\u25C8", 190, 2);
+            _navBtns[3] = MakeNavBtn("Player Settings", "31 live INI options", "\u2699", 238, 3);
+            _navBtns[4] = MakeNavBtn("Controls & Guide", "5-layer layout & tips", "\u2605", 286, 4);
             sidebar.Controls.AddRange(_navBtns);
 
             RoundedCard sideFoot = new RoundedCard();
@@ -3297,7 +4163,7 @@ namespace AcrApsLauncher
             _lblSideDot = MakeLabel("\u25CF", new Font("Segoe UI", 9.5f), Theme.Amber, 10, 10, true);
             _lblSideBadge = MakeLabel("Checking ACR...", new Font("Segoe UI Semibold", 8.6f), Theme.TextPrimary, 26, 11, false);
             _lblSideBadge.Size = new Size(148, 20);
-            Label lblSideSub = MakeLabel("60 FPS recommended\nDrop .acrhf here anytime", new Font("Segoe UI", 7.6f), Theme.TextMuted, 12, 34, false);
+            Label lblSideSub = MakeLabel("60 FPS recommended\nDrop .acrhf or .data here", new Font("Segoe UI", 7.6f), Theme.TextMuted, 12, 34, false);
             lblSideSub.Size = new Size(162, 32);
 
             sideFoot.Controls.AddRange(new Control[] { _lblSideDot, _lblSideBadge, lblSideSub });
@@ -3311,8 +4177,8 @@ namespace AcrApsLauncher
             contentHost.BackColor = Theme.BgWindow;
             Controls.Add(contentHost);
 
-            _pages = new Panel[4];
-            for (int i = 0; i < 4; i++)
+            _pages = new Panel[5];
+            for (int i = 0; i < 5; i++)
             {
                 _pages[i] = new Panel();
                 _pages[i].Location = new Point(PAD_X, PAD_Y);
@@ -3324,8 +4190,9 @@ namespace AcrApsLauncher
 
             BuildInstallPage(_pages[0]);
             BuildHotfixPage(_pages[1]);
-            BuildSettingsPage(_pages[2]);
-            BuildControlsPage(_pages[3]);
+            BuildModsPage(_pages[2]);
+            BuildSettingsPage(_pages[3]);
+            BuildControlsPage(_pages[4]);
         }
 
         private SidebarNavButton MakeNavBtn(string title, string sub, string glyph, int y, int pageIndex)
@@ -3433,6 +4300,13 @@ namespace AcrApsLauncher
             cardAct.Size = new Size(w, 144);
 
             _tglCameraPack = new ModernToggle { Checked = true, Location = new Point(16, 14) };
+            _tglCameraPack.CheckedChanged += delegate
+            {
+                if (_syncingCamToggle || _tglPreserveExtCam == null) return;
+                _syncingCamToggle = true;
+                _tglPreserveExtCam.Checked = !_tglCameraPack.Checked;
+                _syncingCamToggle = false;
+            };
             Label lblCam = MakeLabel("Install Camera 9403 Overhaul Pack", new Font("Segoe UI Semibold", 9.4f), Theme.TextPrimary, 66, 11, true);
             lblCam.Cursor = Cursors.Hand;
             Label lblCamSub = MakeLabel("44 custom camera framing & chase rules (optional \u2014 Arno locomotion is always included)", new Font("Segoe UI", 8.2f), Theme.TextSecondary, 66, 29, true);
@@ -3562,12 +4436,12 @@ namespace AcrApsLauncher
 
             cardDrop.Controls.Add(MakeLabel("APPLY OR ROLLBACK HOTFIX", new Font("Segoe UI Semibold", 7.8f), Theme.Gold, 16, 14, true));
             Label lblHint1 = MakeLabel(
-                "Drag & drop any ACR_APS_HF*.acrhf package anywhere onto this window, or browse for one below.",
+                "Drag & drop any ACR_Erudito_HF*.acrhf package anywhere onto this window, or browse for one below.",
                 new Font("Segoe UI Semibold", 9.2f), Theme.TextPrimary, 16, 38, false);
             lblHint1.Size = new Size(w - 32, 22);
 
             Label lblHint2 = MakeLabel(
-                "\u2022 ASI-only hotfixes update ACR_APS.asi instantly (0 bytes touched in DataPC.forge)\r\n" +
+                "\u2022 ASI-only hotfixes update ACR_Erudito.asi instantly (0 bytes touched in DataPC.forge)\r\n" +
                 "\u2022 Forge-delta hotfixes rebuild cleanly onto your pristine vanilla backup with zero bloat",
                 new Font("Segoe UI", 8.4f), Theme.TextSecondary, 16, 62, false);
             lblHint2.Size = new Size(w - 32, 34);
@@ -3644,13 +4518,232 @@ namespace AcrApsLauncher
             page.Controls.AddRange(new Control[] { _tileHfBase, _tileHfActive, _tileHfCount, cardDrop, cardStack, cardProg });
         }
 
-        // ---- PAGE 2: PLAYER SETTINGS (31 INI KEYS) ----
+        // ---- PAGE 2: MODS & MERGE (AUTO-DETECT + .DATA OID MERGE) ----
+        private void BuildModsPage(Panel page)
+        {
+            int w = PAGE_W;
+
+            page.Controls.Add(MakeLabel("Mods & Merge", new Font("Segoe UI", 16f, FontStyle.Bold), Theme.TextPrimary, 0, 0, true));
+            page.Controls.Add(MakeLabel("Auto-detects installed .asi / Forge mods and merges .data outfit/model mods cleanly around Project Erudito.", new Font("Segoe UI", 9f), Theme.TextSecondary, 2, 30, true));
+
+            // Card 1: Detected Mods & Camera Preservation
+            RoundedCard cardDet = new RoundedCard();
+            cardDet.Location = new Point(0, 56);
+            cardDet.Size = new Size(w, 162);
+            cardDet.Controls.Add(MakeLabel("DETECTED PLUGINS & FORGE COMPATIBILITY", new Font("Segoe UI Semibold", 7.8f), Theme.Gold, 16, 12, true));
+
+            RoundedCard detWrap = new RoundedCard();
+            detWrap.FillColor = Theme.BgInput;
+            detWrap.BorderColor = Color.FromArgb(30, 35, 48);
+            detWrap.CornerRadius = 6;
+            detWrap.Location = new Point(16, 34);
+            detWrap.Size = new Size(w - 32, 72);
+
+            _txtDetectedMods = new TextBox();
+            _txtDetectedMods.Location = new Point(10, 6);
+            _txtDetectedMods.Size = new Size(detWrap.Width - 20, detWrap.Height - 12);
+            _txtDetectedMods.Multiline = true;
+            _txtDetectedMods.WordWrap = true;
+            _txtDetectedMods.ReadOnly = true;
+            _txtDetectedMods.ScrollBars = ScrollBars.Vertical;
+            _txtDetectedMods.BackColor = Theme.BgInput;
+            _txtDetectedMods.ForeColor = Theme.TextSecondary;
+            _txtDetectedMods.Font = new Font("Consolas", 8.4f);
+            _txtDetectedMods.BorderStyle = BorderStyle.None;
+            Theme.ApplyDarkScrollTheme(_txtDetectedMods);
+            detWrap.Controls.Add(_txtDetectedMods);
+
+            _tglPreserveExtCam = new ModernToggle { Checked = false, Location = new Point(16, 120) };
+            _tglPreserveExtCam.CheckedChanged += delegate
+            {
+                if (_syncingCamToggle || _tglCameraPack == null) return;
+                _syncingCamToggle = true;
+                _tglCameraPack.Checked = !_tglPreserveExtCam.Checked;
+                _syncingCamToggle = false;
+            };
+            Label lblExtCam = MakeLabel("Preserve External Camera Mod (skip Erudito 44 camera rules)", new Font("Segoe UI Semibold", 8.8f), Theme.TextPrimary, 66, 117, true);
+            lblExtCam.Cursor = Cursors.Hand;
+            Label lblExtCamSub = MakeLabel("Keeps third-party camera mods intact while still merging all 108 Arno loco + 966 parkour + 10x outfits", new Font("Segoe UI", 7.8f), Theme.TextMuted, 66, 134, true);
+            lblExtCam.Click += delegate { if (_tglPreserveExtCam.Enabled) _tglPreserveExtCam.Checked = !_tglPreserveExtCam.Checked; };
+
+            _btnRescanMods = new ModernButton();
+            _btnRescanMods.Text = "Rescan";
+            _btnRescanMods.Location = new Point(w - 102, 114);
+            _btnRescanMods.Size = new Size(86, 32);
+            _btnRescanMods.BaseColor = Theme.BgTile;
+            _btnRescanMods.HoverColor = Color.FromArgb(36, 42, 58);
+            _btnRescanMods.BorderColor = Theme.BorderSubtle;
+            _btnRescanMods.ForeColor = Theme.TextSecondary;
+            _btnRescanMods.Font = new Font("Segoe UI Semibold", 8.4f);
+            _btnRescanMods.Click += delegate { RefreshStatusAndSettings(); AppendLog("Rescanned installed scripts/ & Forge mods."); };
+
+            cardDet.Controls.AddRange(new Control[] { detWrap, _tglPreserveExtCam, lblExtCam, lblExtCamSub, _btnRescanMods });
+
+            // Card 2: Merged Personal Forge Mods (.data)
+            RoundedCard cardMods = new RoundedCard();
+            cardMods.Location = new Point(0, 228);
+            cardMods.Size = new Size(w, 286);
+            cardMods.Controls.Add(MakeLabel("PERSONAL FORGE MODS (.DATA) \u2014 LAYERED CLEANLY & PRESERVED ACROSS HOTFIXES", new Font("Segoe UI Semibold", 7.8f), Theme.Gold, 16, 12, true));
+            cardMods.Controls.Add(MakeLabel("Drag & drop an AnvilToolkit .data file or mod folder here. Project Erudito layers only its parkour OIDs on top (0 outfit overwrite).", new Font("Segoe UI", 8.1f), Theme.TextSecondary, 16, 30, true));
+
+            RoundedCard listWrap = new RoundedCard();
+            listWrap.FillColor = Theme.BgInput;
+            listWrap.BorderColor = Color.FromArgb(30, 35, 48);
+            listWrap.CornerRadius = 6;
+            listWrap.Location = new Point(16, 54);
+            listWrap.Size = new Size(w - 32, 168);
+
+            _lstUserMods = new ListBox();
+            _lstUserMods.Location = new Point(6, 6);
+            _lstUserMods.Size = new Size(listWrap.Width - 12, listWrap.Height - 12);
+            _lstUserMods.BackColor = Theme.BgInput;
+            _lstUserMods.ForeColor = Theme.TextPrimary;
+            _lstUserMods.BorderStyle = BorderStyle.None;
+            _lstUserMods.DrawMode = DrawMode.OwnerDrawFixed;
+            _lstUserMods.ItemHeight = 42;
+            _lstUserMods.Font = new Font("Segoe UI", 8.8f);
+            Theme.ApplyDarkScrollTheme(_lstUserMods);
+            _lstUserMods.DrawItem += OnDrawUserModItem;
+            _lstUserMods.SelectedIndexChanged += delegate { UpdateModButtonsEnabled(); };
+            listWrap.Controls.Add(_lstUserMods);
+
+            _btnAddModFolder = new ModernButton();
+            _btnAddModFolder.Text = "Add Mod Folder...";
+            _btnAddModFolder.Location = new Point(16, 234);
+            _btnAddModFolder.Size = new Size(146, 38);
+            _btnAddModFolder.BaseColor = Theme.Gold;
+            _btnAddModFolder.HoverColor = Theme.GoldLight;
+            _btnAddModFolder.ForeColor = Color.FromArgb(15, 17, 23);
+            _btnAddModFolder.Font = new Font("Segoe UI", 9.0f, FontStyle.Bold);
+            _btnAddModFolder.Click += OnAddModFolderClick;
+
+            _btnAddModFile = new ModernButton();
+            _btnAddModFile.Text = "Add .data File...";
+            _btnAddModFile.Location = new Point(170, 234);
+            _btnAddModFile.Size = new Size(124, 38);
+            _btnAddModFile.BaseColor = Theme.BgTile;
+            _btnAddModFile.HoverColor = Color.FromArgb(36, 42, 58);
+            _btnAddModFile.BorderColor = Theme.BorderSubtle;
+            _btnAddModFile.ForeColor = Theme.TextPrimary;
+            _btnAddModFile.Font = new Font("Segoe UI Semibold", 8.6f);
+            _btnAddModFile.Click += OnAddModFileClick;
+
+            _btnToggleMod = new ModernButton();
+            _btnToggleMod.Text = "Toggle On/Off";
+            _btnToggleMod.Location = new Point(302, 234);
+            _btnToggleMod.Size = new Size(110, 38);
+            _btnToggleMod.BaseColor = Theme.BgTile;
+            _btnToggleMod.HoverColor = Color.FromArgb(36, 42, 58);
+            _btnToggleMod.BorderColor = Theme.BorderSubtle;
+            _btnToggleMod.ForeColor = Theme.TextSecondary;
+            _btnToggleMod.Font = new Font("Segoe UI Semibold", 8.5f);
+            _btnToggleMod.Click += OnToggleUserModClick;
+
+            _btnRemoveMod = new ModernButton();
+            _btnRemoveMod.Text = "Remove";
+            _btnRemoveMod.Location = new Point(420, 234);
+            _btnRemoveMod.Size = new Size(84, 38);
+            _btnRemoveMod.BaseColor = Theme.RedBg;
+            _btnRemoveMod.HoverColor = Color.FromArgb(72, 30, 38);
+            _btnRemoveMod.BorderColor = Theme.RedBorder;
+            _btnRemoveMod.ForeColor = Theme.Red;
+            _btnRemoveMod.Font = new Font("Segoe UI Semibold", 8.5f);
+            _btnRemoveMod.Click += OnRemoveUserModClick;
+
+            _btnApplyMerge = new ModernButton();
+            _btnApplyMerge.Text = "Apply Merge Now";
+            _btnApplyMerge.Location = new Point(w - 178, 234);
+            _btnApplyMerge.Size = new Size(162, 38);
+            _btnApplyMerge.BaseColor = Theme.Blue;
+            _btnApplyMerge.HoverColor = Theme.BlueHover;
+            _btnApplyMerge.ForeColor = Color.White;
+            _btnApplyMerge.Font = new Font("Segoe UI", 9.0f, FontStyle.Bold);
+            _btnApplyMerge.Click += OnApplyMergeClick;
+
+            cardMods.Controls.AddRange(new Control[]
+            {
+                listWrap, _btnAddModFolder, _btnAddModFile, _btnToggleMod, _btnRemoveMod, _btnApplyMerge
+            });
+
+            // Card 3: Progress Strip
+            RoundedCard cardModProg = new RoundedCard();
+            cardModProg.Location = new Point(0, 526);
+            cardModProg.Size = new Size(w, PAGE_H - 526);
+
+            _lblModProgressText = MakeLabel("Ready to detect or merge mods.", new Font("Segoe UI Semibold", 8.5f), Theme.TextSecondary, 16, 12, false);
+            _lblModProgressText.Size = new Size(w - 90, 18);
+
+            _lblModProgressPct = MakeLabel("0%", new Font("Segoe UI Semibold", 8.5f), Theme.Gold, w - 70, 12, false);
+            _lblModProgressPct.TextAlign = ContentAlignment.MiddleRight;
+            _lblModProgressPct.Size = new Size(54, 18);
+
+            _modProgressBar = new ModernProgressBar();
+            _modProgressBar.Location = new Point(16, 36);
+            _modProgressBar.Size = new Size(w - 32, 8);
+
+            cardModProg.Controls.AddRange(new Control[] { _lblModProgressText, _lblModProgressPct, _modProgressBar });
+            page.Controls.AddRange(new Control[] { cardDet, cardMods, cardModProg });
+        }
+
+        private void OnDrawUserModItem(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || e.Index >= _lstUserMods.Items.Count) return;
+            Graphics g = e.Graphics;
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            Color bg = selected ? Color.FromArgb(34, 40, 56) : Theme.BgInput;
+            using (SolidBrush b = new SolidBrush(bg)) g.FillRectangle(b, e.Bounds);
+
+            UserForgeModEntry item = _lstUserMods.Items[e.Index] as UserForgeModEntry;
+            if (item == null)
+            {
+                string placeholder = _lstUserMods.Items[e.Index].ToString();
+                TextRenderer.DrawText(g, placeholder, new Font("Segoe UI", 8.6f),
+                    new Rectangle(e.Bounds.X + 8, e.Bounds.Y + 10, e.Bounds.Width - 16, 22),
+                    Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                return;
+            }
+
+            Color badgeCol = item.Enabled ? Theme.Green : Theme.TextMuted;
+            string badge = item.Enabled ? "[ON]" : "[OFF]";
+            TextRenderer.DrawText(g, badge, new Font("Consolas", 8.6f, FontStyle.Bold),
+                new Rectangle(e.Bounds.X + 6, e.Bounds.Y + 5, 44, 18), badgeCol,
+                TextFormatFlags.Left | TextFormatFlags.NoPrefix);
+
+            TextRenderer.DrawText(g, item.DisplayName, new Font("Segoe UI Semibold", 8.8f),
+                new Rectangle(e.Bounds.X + 52, e.Bounds.Y + 4, e.Bounds.Width - 220, 18),
+                item.Enabled ? Theme.TextPrimary : Theme.TextMuted,
+                TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            string conflictBadge = item.ApsConflictCount > 0
+                ? string.Format(CultureInfo.InvariantCulture, "{0} OID override", item.ApsConflictCount)
+                : (item.ApsOverlapCount > 0
+                    ? string.Format(CultureInfo.InvariantCulture, "0 conflicts (+{0} Erudito OIDs)", item.ApsOverlapCount)
+                    : "0 conflicts (isolated FID)");
+            Color cfCol = item.ApsConflictCount > 0 ? Theme.Amber : Theme.Green;
+            TextRenderer.DrawText(g, conflictBadge, new Font("Segoe UI Semibold", 8.0f),
+                new Rectangle(e.Bounds.Right - 166, e.Bounds.Y + 5, 160, 18), cfCol,
+                TextFormatFlags.Right | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            string subLine = string.Format(CultureInfo.InvariantCulture,
+                "Target: {0} (FID 0x{1:X8})  \u2022  {2:N0} subfiles",
+                item.TargetName, item.Fid, item.SubfileCount);
+            TextRenderer.DrawText(g, subLine, new Font("Consolas", 7.8f),
+                new Rectangle(e.Bounds.X + 52, e.Bounds.Y + 23, e.Bounds.Width - 60, 16),
+                Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            using (Pen sep = new Pen(Color.FromArgb(28, 33, 45)))
+            {
+                g.DrawLine(sep, e.Bounds.X + 6, e.Bounds.Bottom - 1, e.Bounds.Right - 6, e.Bounds.Bottom - 1);
+            }
+        }
+
+        // ---- PAGE 3: PLAYER SETTINGS (31 INI KEYS) ----
         private void BuildSettingsPage(Panel page)
         {
             int w = PAGE_W;
 
             page.Controls.Add(MakeLabel("Player Settings", new Font("Segoe UI", 16f, FontStyle.Bold), Theme.TextPrimary, 0, 0, true));
-            page.Controls.Add(MakeLabel("Tune all 31 player-facing options in ACR_APS.ini \u2014 press F10 in-game to hot-reload live.", new Font("Segoe UI", 9f), Theme.TextSecondary, 2, 30, true));
+            page.Controls.Add(MakeLabel("Tune all 31 player-facing options in ACR_Erudito.ini \u2014 press F10 in-game to hot-reload live.", new Font("Segoe UI", 9f), Theme.TextSecondary, 2, 30, true));
 
             Panel scroll = new Panel();
             scroll.Location = new Point(0, 56);
@@ -3660,9 +4753,9 @@ namespace AcrApsLauncher
             Theme.ApplyDarkScrollTheme(scroll);
 
             int y = 0;
-            y = AddToggleCard(scroll, y, "GENERAL & PUPPETEERING ASSISTS", new[]
+            y = AddToggleCard(scroll, y, "GENERAL & PARKOUR ASSISTS", new[]
             {
-                new[] { "Enabled", "Enable AC: Advanced Puppeteering System", "Master enable switch (OFF = dormant vanilla)" },
+                new[] { "Enabled", "Enable Project Erudito", "Master enable switch (OFF = dormant vanilla)" },
                 new[] { "AutoJump", "Context Edge Auto-Freerun", "ON = Smart LT/RT edge flow (Recommended) | OFF = Manual A-jump only" },
                 new[] { "DynamicHeadLookAt", "Dynamic Head Look-At", "Ezio naturally looks toward your active parkour target" },
                 new[] { "DisableStumble", "Disable Ledge Stumble", "Suppresses unwanted stumble clips on sprint & vault landings" },
@@ -3684,7 +4777,8 @@ namespace AcrApsLauncher
                 new object[] { "GroundTurnRateJog", "Ground Turn Rate (Jog)", 4.00m, 25.00m, 0.50m, 2 },
                 new object[] { "GroundTurnRateSprint", "Ground Turn Rate (Sprint)", 4.00m, 25.00m, 0.50m, 2 },
                 new object[] { "GroundTurnStepCadence", "Ground Turn Step Cadence", 0.50m, 2.00m, 0.05m, 2 },
-                new object[] { "StickDeadzone", "Left Stick Deadzone", 0.02m, 0.40m, 0.01m, 2 }
+                new object[] { "StickDeadzone", "Left Stick Deadzone", 0.02m, 0.40m, 0.01m, 2 },
+                new object[] { "CamNeutralDeg", "Camera Neutral Pitch (deg, auto-scaled)", -14.0m, 4.0m, 0.5m, 1 }
             });
 
             y = AddNumberCard(scroll, y + 12, "BUTTON HOLD & TAP TIMINGS (60 HZ TICKS)", new object[][]
@@ -3894,7 +4988,7 @@ namespace AcrApsLauncher
             int w = PAGE_W;
 
             page.Controls.Add(MakeLabel("Controls & Guide", new Font("Segoe UI", 16f, FontStyle.Bold), Theme.TextPrimary, 0, 0, true));
-            page.Controls.Add(MakeLabel("Classic AC Puppeteering expanded: 5-layer XInput control map, vaults, interrupts & hotfix tips.", new Font("Segoe UI", 9f), Theme.TextSecondary, 2, 30, true));
+            page.Controls.Add(MakeLabel("Project Erudito — Revelations: 5-layer XInput control map, vaults, interrupts & hotfix tips.", new Font("Segoe UI", 9f), Theme.TextSecondary, 2, 30, true));
 
             Panel scroll = new Panel();
             scroll.Location = new Point(0, 56);
@@ -3940,9 +5034,9 @@ namespace AcrApsLauncher
             y = AddControlCard(scroll, y + 12, "HOTFIXES, 60 FPS & SUPPORT", new[]
             {
                 new[] { "60 FPS Cap", "Lock ACR to 60 FPS (GPU driver or ModernFixes.asi) for best physics" },
-                new[] { "F10 / F9 Keys", "F10 = Live-reload ACR_APS.ini  |  F9 = 5-sec stick calibration" },
-                new[] { ".acrhf Hotfixes", "Drop any ACR_APS_HF*.acrhf file onto this launcher for instant updates" },
-                new[] { "Bug Reports", "Click 'Open scripts/' and attach ACR_APS.log with a short clip/note" },
+                new[] { "F10 / F9 Keys", "F10 = Live-reload ACR_Erudito.ini  |  F9 = 5-sec stick calibration" },
+                new[] { ".acrhf Hotfixes", "Drop any ACR_Erudito_HF*.acrhf file onto this launcher for instant updates" },
+                new[] { "Bug Reports", "Click 'Open scripts/' and attach ACR_Erudito.log with a short clip/note" },
                 new[] { "1-Click Restore", "Click 'Restore Vanilla' anytime to revert DataPC.forge byte-for-byte" }
             });
 
@@ -4009,6 +5103,12 @@ namespace AcrApsLauncher
             _hfProgressBar.Value = clamped;
             _lblHfProgressPct.Text = clamped + "%";
             _lblHfProgressText.Text = msg;
+            if (_modProgressBar != null)
+            {
+                _modProgressBar.Value = clamped;
+                _lblModProgressPct.Text = clamped + "%";
+                _lblModProgressText.Text = msg;
+            }
         }
 
         private void SetBusy(bool busy)
@@ -4024,6 +5124,16 @@ namespace AcrApsLauncher
             _tglPreserveIni.Enabled = !busy;
             _btnApplyHotfix.Enabled = !busy;
             _btnRollbackHotfix.Enabled = !busy;
+            if (_btnAddModFolder != null)
+            {
+                _tglPreserveExtCam.Enabled = !busy;
+                _btnRescanMods.Enabled = !busy;
+                _btnAddModFolder.Enabled = !busy;
+                _btnAddModFile.Enabled = !busy;
+                _btnToggleMod.Enabled = !busy;
+                _btnRemoveMod.Enabled = !busy;
+                _btnApplyMerge.Enabled = !busy;
+            }
         }
 
         private void RefreshStatusAndSettings()
@@ -4106,7 +5216,7 @@ namespace AcrApsLauncher
                 if (st.AppliedHotfixes.Count == 0)
                 {
                     _txtHotfixStack.Text = "No hotfixes applied yet (running clean Base v" + (st.BaseVersion ?? _bundle.Version) + ").\r\n" +
-                        "Drop any ACR_APS_HF*.acrhf file onto this window or click 'Apply Hotfix (.acrhf)...' above.";
+                        "Drop any ACR_Erudito_HF*.acrhf file onto this window or click 'Apply Hotfix (.acrhf)...' above.";
                 }
                 else
                 {
@@ -4143,7 +5253,7 @@ namespace AcrApsLauncher
                 _lblSideBadge.Text = st.HasModAsi ? ("v" + (st.ActiveVersion ?? _bundle.Version) + " Ready") : "ACR v1.03 Ready";
                 if (st.HasModernFixes)
                 {
-                    _lblFpsBanner.Text = "ModernFixes.asi detected \u2014 ready for smooth 60 FPS puppeteering.";
+                    _lblFpsBanner.Text = "ModernFixes.asi detected \u2014 ready for smooth 60 FPS freerunning.";
                     _lblFpsBanner.ForeColor = Theme.Green;
                 }
                 else
@@ -4168,7 +5278,234 @@ namespace AcrApsLauncher
             _btnApplyHotfix.Enabled = st.HasModAsi && st.HasBaseCache && !st.GameRunning && !_busy;
             _btnRollbackHotfix.Enabled = st.HasModAsi && st.HasBaseCache && st.AppliedHotfixes.Count > 0 && !st.GameRunning && !_busy;
 
+            RefreshModsTab(st);
             LoadSettingsIntoUi(!st.HasModIni);
+        }
+
+        private void RefreshModsTab(GameInspectResult st)
+        {
+            if (_txtDetectedMods == null || _lstUserMods == null) return;
+            if (!st.DirExists)
+            {
+                _txtDetectedMods.Text = "Select your Assassin's Creed Revelations folder to scan installed mods.";
+                _lstUserMods.Items.Clear();
+                _lstUserMods.Items.Add("Select a valid ACR folder first.");
+                _btnAddModFolder.Enabled = false;
+                _btnAddModFile.Enabled = false;
+                _btnToggleMod.Enabled = false;
+                _btnRemoveMod.Enabled = false;
+                _btnApplyMerge.Enabled = false;
+                return;
+            }
+
+            ModScanSummary scan = UserModManager.ScanEnvironment(st.GameDir);
+            if (!st.HasModAsi && scan.ExternalCameraDetected &&
+                !string.Equals(_autoCamAppliedForDir, st.GameDir, StringComparison.OrdinalIgnoreCase))
+            {
+                _autoCamAppliedForDir = st.GameDir;
+                if (_tglPreserveExtCam != null && !_tglPreserveExtCam.Checked)
+                {
+                    _tglPreserveExtCam.Checked = true;
+                    AppendLog("Auto-enabled 'Preserve External Camera Mod' for detected external camera (CamNeutralDeg=" +
+                        scan.RecommendedCamNeutralDeg.ToString("0.0", CultureInfo.InvariantCulture) + ").");
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            if (!string.IsNullOrEmpty(scan.CameraSummary))
+            {
+                sb.Append("\u2022 Camera 9403: ").Append(scan.CameraSummary).Append("\r\n");
+            }
+            if (scan.OtherAsiFiles.Count > 0)
+            {
+                sb.AppendFormat(CultureInfo.InvariantCulture,
+                    "\u2022 Co-installed ASI plugins ({0}): {1}  [Untouched by Erudito]\r\n",
+                    scan.OtherAsiFiles.Count, string.Join(", ", scan.OtherAsiFiles.ToArray()));
+            }
+            else
+            {
+                sb.Append("\u2022 Co-installed ASI plugins: None detected in scripts/\r\n");
+            }
+            if (scan.DetectedForgeNotes.Count > 0)
+            {
+                for (int i = 0; i < scan.DetectedForgeNotes.Count; i++)
+                {
+                    sb.Append("\u2022 ").Append(scan.DetectedForgeNotes[i]).Append("\r\n");
+                }
+            }
+            else
+            {
+                sb.Append("\u2022 Pre-installed Forge mods in backup: Standard Ubisoft DataPC.forge\r\n");
+            }
+            for (int i = 0; i < scan.ConflictWarnings.Count; i++)
+            {
+                sb.Append("\u26A0 ").Append(scan.ConflictWarnings[i]).Append("\r\n");
+            }
+            sb.AppendFormat(CultureInfo.InvariantCulture,
+                "\u2022 Personal merged .data mods: {0} registered (Note: install skins via this tab, not raw AnvilToolkit after Erudito)",
+                scan.UserMods.Count);
+            _txtDetectedMods.Text = sb.ToString();
+
+            int prevIdx = _lstUserMods.SelectedIndex;
+            _lstUserMods.Items.Clear();
+            if (scan.UserMods.Count == 0)
+            {
+                _lstUserMods.Items.Add("No personal .data mods added yet. Click 'Add Mod Folder...' or drag a Nexus outfit folder here.");
+            }
+            else
+            {
+                for (int i = 0; i < scan.UserMods.Count; i++) _lstUserMods.Items.Add(scan.UserMods[i]);
+                if (prevIdx >= 0 && prevIdx < _lstUserMods.Items.Count) _lstUserMods.SelectedIndex = prevIdx;
+                else _lstUserMods.SelectedIndex = 0;
+            }
+
+            bool readyForge = st.AcrspSignatureValid && st.ForgeHeaderValid && !st.GameRunning && !_busy;
+            _btnAddModFolder.Enabled = readyForge;
+            _btnAddModFile.Enabled = readyForge;
+            _btnApplyMerge.Enabled = readyForge;
+            UpdateModButtonsEnabled();
+        }
+
+        private void UpdateModButtonsEnabled()
+        {
+            if (_lstUserMods == null || _btnToggleMod == null) return;
+            bool hasSel = (!_busy && _lstUserMods.SelectedItem is UserForgeModEntry);
+            _btnToggleMod.Enabled = hasSel;
+            _btnRemoveMod.Enabled = hasSel;
+        }
+
+        private void OnAddModFolderClick(object sender, EventArgs e)
+        {
+            using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+            {
+                dlg.Description = "Select a Forge mod folder containing .data files (e.g. an extracted Nexus outfit mod)";
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    ImportUserModFromUi(dlg.SelectedPath);
+                }
+            }
+        }
+
+        private void OnAddModFileClick(object sender, EventArgs e)
+        {
+            using (OpenFileDialog dlg = new OpenFileDialog())
+            {
+                dlg.Title = "Select an AnvilToolkit Forge .data file";
+                dlg.Filter = "AnvilToolkit Forge Data (*.data)|*.data|All Files (*.*)|*.*";
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    ImportUserModFromUi(dlg.FileName);
+                }
+            }
+        }
+
+        private void ImportUserModFromUi(string fileOrFolder)
+        {
+            string gameDir = _txtGameDir.Text.Trim();
+            if (!EnsureWritableOrOfferElevation(gameDir)) return;
+            try
+            {
+                List<UserForgeModEntry> added = UserModManager.ImportFromPath(gameDir, fileOrFolder, _bundle, _tglCameraPack.Checked);
+                RefreshStatusAndSettings();
+                StringBuilder msg = new StringBuilder();
+                msg.AppendFormat(CultureInfo.InvariantCulture, "Added {0} personal Forge mod(s) to your merge list:\n\n", added.Count);
+                for (int i = 0; i < added.Count; i++)
+                {
+                    UserForgeModEntry m = added[i];
+                    msg.AppendFormat(CultureInfo.InvariantCulture,
+                        "\u2022 {0}\n  Target: {1} (FID 0x{2:X8}) | {3:N0} subfiles\n  Erudito overlap: {4} OIDs | Payload conflicts: {5}\n",
+                        m.DisplayName, m.TargetName, m.Fid, m.SubfileCount, m.ApsOverlapCount, m.ApsConflictCount);
+                    AppendLog(string.Format(CultureInfo.InvariantCulture,
+                        "Imported personal mod: {0} -> {1} (0x{2:X8}, {3} subfiles, {4} conflicts)",
+                        m.DisplayName, m.TargetName, m.Fid, m.SubfileCount, m.ApsConflictCount));
+                }
+                msg.Append("\nApply the OID-level merge into DataPC.forge right now?");
+                DialogResult dr = MessageBox.Show(msg.ToString(), "Mod Ready to Merge",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (dr == DialogResult.Yes)
+                {
+                    OnApplyMergeClick(this, EventArgs.Empty);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[ERROR] Mod import failed: " + ex.Message);
+                MessageBox.Show("Could not import mod:\n\n" + ex.Message, "Mod Import Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void OnToggleUserModClick(object sender, EventArgs e)
+        {
+            UserForgeModEntry sel = _lstUserMods.SelectedItem as UserForgeModEntry;
+            if (sel == null) return;
+            string gameDir = _txtGameDir.Text.Trim();
+            if (!EnsureWritableOrOfferElevation(gameDir)) return;
+            UserModManager.SetModEnabled(gameDir, sel.Id, !sel.Enabled);
+            AppendLog((sel.Enabled ? "Disabled" : "Enabled") + " personal mod '" + sel.DisplayName + "' (click 'Apply Merge Now' to update DataPC.forge).");
+            RefreshStatusAndSettings();
+        }
+
+        private void OnRemoveUserModClick(object sender, EventArgs e)
+        {
+            UserForgeModEntry sel = _lstUserMods.SelectedItem as UserForgeModEntry;
+            if (sel == null) return;
+            string gameDir = _txtGameDir.Text.Trim();
+            if (!EnsureWritableOrOfferElevation(gameDir)) return;
+            UserModManager.RemoveMod(gameDir, sel.Id);
+            AppendLog("Removed personal mod '" + sel.DisplayName + "' (click 'Apply Merge Now' to rebuild DataPC.forge without it).");
+            RefreshStatusAndSettings();
+        }
+
+        private void OnApplyMergeClick(object sender, EventArgs e)
+        {
+            string gameDir = _txtGameDir.Text.Trim();
+            if (!EnsureWritableOrOfferElevation(gameDir)) return;
+
+            bool installCam = _tglCameraPack.Checked;
+            SetBusy(true);
+            SetProgressAll(0, "Starting OID-level Forge merge...");
+            AppendLog("=== Starting Mods & Merge Build (CameraPack=" + (installCam ? "ON" : "OFF") + ") ===");
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err = null;
+                try
+                {
+                    HotfixEngine.ApplyMergeNow(_bundle, gameDir, installCam, delegate(int pct, string msg)
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            SetProgressAll(pct, msg);
+                            if (!msg.EndsWith("MB)...", StringComparison.Ordinal))
+                                AppendLog(msg);
+                        }));
+                    });
+                }
+                catch (Exception ex)
+                {
+                    err = ex.Message;
+                }
+
+                BeginInvoke(new Action(delegate
+                {
+                    SetBusy(false);
+                    RefreshStatusAndSettings();
+                    if (err != null)
+                    {
+                        AppendLog("[ERROR] Merge failed: " + err);
+                        SetProgressAll(0, "Merge failed.");
+                        MessageBox.Show("Mod merge failed:\n\n" + err, "Merge Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    else
+                    {
+                        MessageBox.Show(
+                            "DataPC.forge merged cleanly!\n\n" +
+                            "\u2022 All enabled personal .data mods layered over backup\n" +
+                            "\u2022 Erudito parkour & animation OIDs overlaid cleanly on top\n" +
+                            "\u2022 Future .acrhf hotfixes will preserve your merged mods automatically.",
+                            "Merge Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                }));
+            });
         }
 
         private void LoadSettingsIntoUi(bool fromDefaults)
@@ -4276,7 +5613,7 @@ namespace AcrApsLauncher
 
             DialogResult dr = MessageBox.Show(
                 "Windows requires Administrator permission to modify files inside:\n" + gameDir +
-                "\n\nRelaunch the AC: Advanced Puppeteering System Launcher as Administrator?",
+                "\n\nRelaunch the Project Erudito Launcher as Administrator?",
                 "Administrator Permission Needed",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (dr == DialogResult.Yes)
@@ -4348,7 +5685,7 @@ namespace AcrApsLauncher
                             "\u2022 Vanilla DataPC.forge safely backed up\n" +
                             "\u2022 All 12 Phase-2 animation & locomotion packages patched\n" +
                             (installCam ? "\u2022 Camera 9403 Overhaul Pack installed\n" : "\u2022 Vanilla cameras preserved\n") +
-                            "\u2022 ACR_APS.asi, player settings & .acrhf hotfix cache ready\n\n" +
+                            "\u2022 ACR_Erudito.asi, player settings & .acrhf hotfix cache ready\n\n" +
                             "Click 'Launch ACR' whenever you're ready to play!",
                             "Install Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
@@ -4360,8 +5697,8 @@ namespace AcrApsLauncher
         {
             using (OpenFileDialog dlg = new OpenFileDialog())
             {
-                dlg.Title = "Select AC: Advanced Puppeteering System Hotfix (.acrhf)";
-                dlg.Filter = "ACR APS Hotfix (*.acrhf)|*.acrhf|All Files (*.*)|*.*";
+                dlg.Title = "Select Project Erudito Hotfix (.acrhf)";
+                dlg.Filter = "Project Erudito Hotfix (*.acrhf)|*.acrhf|All Files (*.*)|*.*";
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
                     PromptAndApplyHotfix(dlg.FileName);
@@ -4528,7 +5865,7 @@ namespace AcrApsLauncher
             string gameDir = _txtGameDir.Text.Trim();
             DialogResult dr = MessageBox.Show(
                 "Restore Assassin's Creed Revelations to 100% vanilla?\n\n" +
-                "This restores DataPC.forge from DataPC.forge.parkour_backup and removes ACR_APS mod files and hotfix cache.",
+                "This restores DataPC.forge from DataPC.forge.parkour_backup and removes ACR_Erudito mod files and hotfix cache.",
                 "Confirm Restore Vanilla",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (dr != DialogResult.Yes) return;

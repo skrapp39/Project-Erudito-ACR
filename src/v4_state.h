@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// ACR_APS.asi (AC: Advanced Puppeteering System) - State, Config & INI Loader
+// ACR_Erudito.asi (Project Erudito) - State, Config & INI Loader
 // Ticket: T-056-parkour
 // ============================================================================
 #define WIN32_LEAN_AND_MEAN
@@ -126,8 +126,8 @@ struct IniConfig {
     float jog_scale = 0.92f;          // v6.10 (Pass 95A): Slightly crisper LT Jog pace vs RT Sprint (1.06) & Chase (1.10)
     float sprint_scale = 1.06f;       // v6.10 (Pass 95A): Slightly brisker RT Sprint pace
     float chase_scale = 1.10f;        // v6.10 (Pass 95A): Fastest all-out vanilla Chase sprint (LT+RT)
-    float jog_play_rate = 1.02f;      // v6.10 (Pass 95A): Crisp athletic LT Jog cadence
-    float sprint_play_rate = 1.02f;   // v6.10 (Pass 95A): Crisp athletic RT Sprint cadence
+    float jog_play_rate = 1.03f;      // v6.17 (Pass 96H): Crisp jitter-free LT Jog MoveCycle cadence
+    float sprint_play_rate = 1.05f;   // v6.17 (Pass 96H): Crisp jitter-free RT Sprint MoveCycle cadence
     float ground_turn_rate_walk = 16.00f;      // v6.06 (Pass 92): Instant blended on-spot 360-deg Walk turning (rad/s; R=0.11m, 90deg=98ms)
     float ground_turn_rate_jog = 15.50f;       // v6.06 (Pass 92): Instant blended on-spot 360-deg LT Jog turning (rad/s; R=0.28m, 90deg=101ms)
     float ground_turn_rate_sprint = 15.00f;    // v6.06 (Pass 92): Instant blended on-spot 360-deg RT Sprint turning (rad/s; R=0.37m, 90deg=105ms, 180deg=209ms)
@@ -214,7 +214,7 @@ struct IniConfig {
     float swing_takeoff_stick_min = 0.55f;  // v5.70: responsive stick push threshold for bar-swing target release & hold_360
     int swing_coords = 1;
     int allow_stand_on_poles = 1;
-    float swing_side_deg = 75.0f;
+    float swing_side_deg = 180.0f;
     float swing_back_deg = 135.0f;
     float self_swing_dist = -1.0f;
     float self_swing_height = 0.0f;
@@ -231,15 +231,15 @@ struct IniConfig {
     float short_arc_pop_max_height = 1.10f;
     float short_arc_pop_zero_horiz = 4.20f;
     float short_arc_min_air_sec = 0.72f;    // v4.50: weighted hang-time for short-space flips (prevents sped-up spinning)
-    float flip_max_play_rate = 0.95f;       // v6.06 (Pass 92): Unified athletic flip/vault/roll tempo (0.95x RT == LT; F10-tunable)
+    float flip_max_play_rate = 1.15f;       // v6.17 (Pass 96H): Snappy athletic flip tempo (Backflip 1.31s auto-scales +20% to complete cleanly!)
     float flip_entry_seek_sec = 0.00f;
-    int frame0_flip_cut_flags = 2;           // v5.78: 2 = crisp Flip Frame-0 cut-in (stops upright->inverted torso crush; Roll/Crouch keep flags=0 cross-fade!)
+    int frame0_flip_cut_flags = 0;           // v6.18 (Pass 96L): 0 = smooth eased 0.15s AROLLBROLL cross-fade on all Naoe Flips (Vault/Swing/Jump/Eagle -> Flip!)
     int align_wall_rebound_facing = 1;
     float wall_open_min_horiz = 5.50f;
     float midair_flip_min_rem_sec = 0.28f;  // v4.47: minimum remaining active spline time (s) for safe mid-air flip hot-swap
 
     // [Vaults] - Layer 5 ((LT|RT)+RB): Pure Design 2 Direct Ground/Roof-Lip & Air-Contact HumanVault Tuning (v5.44)
-    float vault_play_rate = 1.25f;             // v6.08 (Pass 94): Unified snappy 1.25x vault tempo across ALL running types (RT, LT & Roam; F10-tunable!)
+    float vault_play_rate = 1.32f;             // v6.17 (Pass 96H): Boosted crisp 1.32x vault cadence across ALL running types (RT, LT & Roam; F10-tunable!)
     float vault_wide_ledge_pass_dist = 0.85f;  // Wide-wall 180 back-lip passover distance (m)
     float vault_land_height = 2.75f;           // Smooth Vault Ground Landing max drop height (m)
     float momentum_land_max_height = 4.75f;    // v5.38 ([A-23]): Moving LT/RT impact-momentum crouch-shuffle landing max drop height (m; 0=off)
@@ -512,6 +512,7 @@ struct alignas(16) RuntimeState {
     uint8_t v4_vault_variant = 0;              // v4.55/v4.65: 0=random, 1=X (Monkey 0x09A0A7E1), 2=B (Reverse 0x09A0A7E2), 3=Y (RollVault 0x01B70FA9)
     uint8_t v4_vault_rng_idx = 0;              // v4.65: round-robin/random selector for bare RB tap across 3 vault animations
     uint8_t vault_mirror_f = 0;                // v5.73 ([B-13]): 0=standard, 1=mirrored L/R (Dash/360 locked Entry->Over->Exit)
+    uint8_t vault_mirror_locked_f = 0;         // v6.17 (Pass 96A): 1 once Entry/Over locks L/R mirror side for this vault (survives VAULT_AIR_ARRIVE reset!)
     uint8_t vault_mirror_alt_toggle = 0;       // v5.73 ([B-13]): straight-on L/R alternation toggle when approach is dead-center
     uint8_t v4_vault_entry_rt = 0;             // v4.55 Pass A: trigger mode at entry (0=LT, 1=RT)
     uint16_t rb_x_down_ticks = 0;              // v4.55 Pass A: Hold RB + Tap X (< VaultVariantTapTicks) vs Hold X (Freeform)
@@ -604,7 +605,7 @@ struct alignas(16) RuntimeState {
     uint8_t swing_launch_latch = 0;
     float swing_angle_rad = 0.0f;
     float swing_back_rad = 2.3561945f;
-    float swing_side_rad = 1.3089969f;
+    float swing_side_rad = 3.14159265f;
 
     uint8_t force_untargeted_flat_flip_f = 0;
     uint8_t impulsion_bypass_now_f = 0;
@@ -696,6 +697,7 @@ struct alignas(16) RuntimeState {
     uint8_t prev_high_profile = 0;
     uint8_t prev_in_free_hang = 0;
     uint8_t prev_wall_hang_f = 0;
+    uint8_t prev_on_wall_run_f = 0;
     uint8_t prev_wall_eject_stick = 0;
     uint8_t wall_catch_stick_guard = 0;
     uint8_t wall_ff_committed_f = 0;          // v5.96 (Pass 82): 1 after committing a wall-hang or wall-run (unlocks Force-Foot sheer-wall kicks!)
@@ -708,6 +710,8 @@ struct alignas(16) RuntimeState {
     uint8_t wall_pre_flick_defer_ticks = 0;   // v4.51e: 1-tick (16ms) anti-climb-hijack guard on sharp rest->mid rising edge (prevents 2-frame looking-back flick from climbing UP on Frame 1!)
     uint8_t prev_wall_eject_armed_f = 0;      // v4.51 A3: rising-edge tracker for [WALL_EJECT] logging
     uint8_t wall_flick_eject_ticks = 0;       // v6.14: 24-tick world-locked flick eject window (survives full 200ms 0x011FFC1A/B windup!)
+    uint8_t wall_flick_settle_hold_ticks = 0; // v6.16 (Pass 96B): capped hold ticks while waiting out uninterruptible wall-catch/0x3BD06488 settle (max 66t)
+    uint8_t wall_settle_rate_active = 0;      // v6.23 (Pass 96Q): 1 while active Parkour stick accelerates slow roof-crest/pull-up tail at 1.45x
     uint8_t wall_flick_mod_mask = 0;          // v4.51e: modifier mask at arm time (cancels stale buffer if player switches B/X/A/Y at neutral!)
     float wall_flick_sx = 0.0f;               // v4.51e: latched peak stick X fallback when cam_forward unavailable
     float wall_flick_sy = 0.0f;               // v4.51e: latched peak stick Y fallback when cam_forward unavailable
@@ -716,9 +720,14 @@ struct alignas(16) RuntimeState {
     uint8_t wall_flick_world_valid = 0;       // v6.14 (Pass 95C-4): 1 when wall_flick_wx/wy captured from live cam_forward
     uint8_t wall_to_overhang_guard_ticks = 0; // v6.14 (Pass 95C-4): recent wall-climb/wall-run tracker -> requires LS neutral before overhang swings
     uint8_t wallrun_eject_skip_grab_f = 0;    // v6.15 (Pass 95C-5): 1 during explicit mid-wall-run A eject -> Hook #126 skips wall auto-grab!
-    float swing_anchor_fx = 0.0f;             // v6.14 (Pass 95C-4): snapshotted bar/lip anchor forward X (stops compounding mid-swing yaw twists!)
-    float swing_anchor_fy = 0.0f;             // v6.14 (Pass 95C-4): snapshotted bar/lip anchor forward Y
-    uint8_t swing_anchor_valid = 0;           // v6.14 (Pass 95C-4): 1 when swing_anchor_fx/fy snapshotted on free-hang entry
+    float swing_launch_dir_x = 0.0f;          // v6.17 (Pass 96D): latched world-space swing launch/flick aim X (survives stick release!)
+    float swing_launch_dir_y = 0.0f;          // v6.17 (Pass 96D): latched world-space swing launch/flick aim Y
+    uint8_t swing_launch_dir_valid = 0;       // v6.17 (Pass 96D): 1 when swing_launch_dir_x/y latched on LaunchBarSwing
+    Vec4 swing_saved_right{};                 // v6.17 (Pass 96F): saved un-twisted Entity Right (+0x10) before transactional swing search
+    Vec4 swing_saved_fwd{};                   // v6.17 (Pass 96F): saved un-twisted Entity Forward (+0x20) before transactional swing search
+    float swing_temp_aim_x = 0.0f;            // v6.17 (Pass 96F): exact (nx,ny) written by Hook #22 for 1:1 RankParkourTargetHelper parity
+    float swing_temp_aim_y = 0.0f;            // v6.17 (Pass 96F): exact (nx,ny) written by Hook #22 for 1:1 RankParkourTargetHelper parity
+    uint8_t swing_mat_temp_rotated_f = 0;     // v6.17 (Pass 96F): 1 while Entity WorldMatrix is temporarily rotated for +0x16FF33C..+0x16FF6A6
     uint8_t wall_pulse_active = 0;            // v4.51d: 1 = stick departed rest (<=FlickRestMax) and is timing a candidate flick pulse
     uint8_t wall_pulse_ready = 0;             // v4.51d: 1 = stick visited rest so a fresh timed flick can begin (blocks held-on-catch release!)
     uint16_t wall_pulse_ticks = 0;            // v4.51d: elapsed ticks since stick departed rest
@@ -784,6 +793,10 @@ struct alignas(16) RuntimeState {
     uint8_t arc_vault_style = 0;               // v5.29: latched style (1..3) for active VAULT_STRETCH_ARC
     uint32_t arc_vault_orig_s2_alias = 0;      // v5.29: original native s2 alias for B->C Point-C grab detection
     uint8_t arc_vault_grab_handoff_f = 0;      // v5.29: 1 once B->C Vault Carry smoothly cross-faded into 0x0121A149/51 overhead grab
+    uint8_t arc_is_lof_flip_f = 0;             // v6.18 (Pass 96K): 1 when active Flip is on a real High-LOF 0x23A949B2 arc (>=1.50s)
+    uint8_t arc_lof_handoff_done_f = 0;        // v6.18 (Pass 96K): 1 once Flip smoothly cross-faded into 0x23A949B2 Leap of Faith pose
+    float arc_lof_flip_dur = 0.0f;             // v6.18 (Pass 96K): wall-clock duration of 1 crisp Flip before LOF pose handoff
+    float arc_lof_flip_start_w = 0.0f;         // v6.18 (Pass 96K): arc_wall_elapsed when Flip started (0 Frame-0, >0 Mid-Air)
     uint8_t arc_open_flat = 0;
     float arc_orig_d_s1 = 0.0f;
     float arc_orig_d_s2 = 0.0f;
@@ -1122,6 +1135,11 @@ static IniConfig ParseIniFile(const char* path) {
         else if (k == "vaultvarianttapticks") cfg.vault_variant_tap_ticks = as_int();
         else if (k == "vaultairtimingticks") cfg.vault_air_timing_ticks = as_int();
         else if (k == "dynamicheadlookat") cfg.dynamic_head_lookat = as_int();
+        else if (k == "camneutraldeg") {
+            // v6.24 (Pass 96S): Bounded player/launcher camera pitch offset [-14.0, +4.0] deg
+            const float v_c = as_flt();
+            if (std::isfinite(v_c)) cfg.cam_neutral_deg = std::clamp(v_c, -14.0f, 4.0f);
+        }
 #ifndef ACR_TESTER_BUILD
         // Dev-only tuning, solver, parabolic math, capsule, alias, and telemetry keys (baked into Tester builds)
         else if (k == "onlyonparkourprofile") cfg.only_on_parkour_profile = as_int();
@@ -1164,7 +1182,6 @@ static IniConfig ParseIniFile(const char* path) {
         else if (k == "ltjumppeak") cfg.lt_jump_peak = as_flt();
         else if (k == "rtjumpdist") cfg.rt_jump_dist = as_flt();
         else if (k == "rtjumppeak") cfg.rt_jump_peak = as_flt();
-        else if (k == "camneutraldeg") cfg.cam_neutral_deg = as_flt();
         else if (k == "camupdeg") cfg.cam_up_deg = as_flt();
         else if (k == "camdowndeg") cfg.cam_down_deg = as_flt();
         else if (k == "camrefheight") cfg.cam_ref_height = as_flt();
